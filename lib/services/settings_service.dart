@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'secure_key_store.dart';
+
 /// Interaction mode of the home screen.
 ///
 /// - [agent]: agent mode — tasks are executed on the device via the
@@ -28,10 +30,18 @@ class SettingsService extends ChangeNotifier {
 
   SharedPreferences? _prefs;
 
+  /// API keys live in the encrypted store. These cache them for synchronous
+  /// reads by the UI and the request code.
+  String _secureApiKey = '';
+  String _secureBackupApiKey = '';
+
   bool get isReady => _prefs != null;
 
   Future<void> init() async {
     _prefs ??= await SharedPreferences.getInstance();
+    _secureApiKey = await SecureKeyStore.read('ai_api_key');
+    _secureBackupApiKey = await SecureKeyStore.read('ai_backup_api_key');
+    await _migratePlainTextKeys();
     // Ensure system prompt is enabled so models always receive the agent action grammar
     if (_prefs?.getBool('ai_use_system_prompt') != true) {
       await _prefs?.setBool('ai_use_system_prompt', true);
@@ -58,7 +68,7 @@ class SettingsService extends ChangeNotifier {
     'gemini': (
       label: 'Google Gemini',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      model: 'gemini-2.0-flash',
+      model: 'gemini-2.5-flash',
     ),
     'openrouter': (
       label: 'OpenRouter',
@@ -75,10 +85,51 @@ class SettingsService extends ChangeNotifier {
       baseUrl: 'http://127.0.0.1:11434/v1',
       model: 'llama3.2',
     ),
+    'groq': (
+      label: 'Groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      model: 'llama-3.3-70b-versatile',
+    ),
+    'mistral': (
+      label: 'Mistral',
+      baseUrl: 'https://api.mistral.ai/v1',
+      model: 'mistral-large-latest',
+    ),
+    'xai': (
+      label: 'xAI Grok',
+      baseUrl: 'https://api.x.ai/v1',
+      model: 'grok-2-latest',
+    ),
+    'cerebras': (
+      label: 'Cerebras',
+      baseUrl: 'https://api.cerebras.ai/v1',
+      model: 'llama-3.3-70b',
+    ),
+    'together': (
+      label: 'Together AI',
+      baseUrl: 'https://api.together.xyz/v1',
+      model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    ),
+    'fireworks': (
+      label: 'Fireworks AI',
+      baseUrl: 'https://api.fireworks.ai/inference/v1',
+      model: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
+    ),
+    'perplexity': (
+      label: 'Perplexity',
+      baseUrl: 'https://api.perplexity.ai',
+      model: 'sonar',
+    ),
+    'anthropic': (
+      label: 'Anthropic Claude',
+      baseUrl: 'https://api.anthropic.com/v1',
+      model: 'claude-sonnet-4-5',
+    ),
     'custom': (label: 'Custom (OpenAI-compatible)', baseUrl: '', model: ''),
   };
 
-  String get provider => _prefs?.getString('ai_provider') ?? 'deepseek';
+  /// Gemini is the default brain. OpenRouter is the default backup.
+  String get provider => _prefs?.getString('ai_provider') ?? 'gemini';
   Future<void> setProvider(String value) async {
     await _prefs?.setString('ai_provider', value);
     final preset = providers[value];
@@ -92,24 +143,162 @@ class SettingsService extends ChangeNotifier {
   String get baseUrl =>
       _prefs?.getString('ai_base_url') ??
       providers[provider]?.baseUrl ??
-      providers['deepseek']!.baseUrl;
+      providers['gemini']!.baseUrl;
   Future<void> setBaseUrl(String value) async {
     await _prefs?.setString('ai_base_url', value.trim());
     notifyListeners();
   }
 
-  String get apiKey => _prefs?.getString('ai_api_key') ?? '';
+  /// Moves old plain-text keys into the encrypted store, then deletes them.
+  Future<void> _migratePlainTextKeys() async {
+    const pairs = {
+      'ai_api_key': 'ai_api_key',
+      'ai_backup_api_key': 'ai_backup_api_key',
+    };
+    for (final entry in pairs.entries) {
+      final old = _prefs?.getString(entry.key) ?? '';
+      if (old.isEmpty) continue;
+      final stored = await SecureKeyStore.write(entry.value, old);
+      if (!stored) continue; // Keep the old value so no key is lost.
+      await _prefs?.remove(entry.key);
+      if (entry.key == 'ai_api_key') _secureApiKey = old.trim();
+      if (entry.key == 'ai_backup_api_key') _secureBackupApiKey = old.trim();
+    }
+  }
+
+  /// Private Gemini API key (encrypted at rest).
+  String get apiKey {
+    if (_secureApiKey.isNotEmpty) return _secureApiKey;
+    return _prefs?.getString('ai_api_key') ?? '';
+  }
+
   Future<void> setApiKey(String value) async {
-    await _prefs?.setString('ai_api_key', value.trim());
+    final key = value.trim();
+    _secureApiKey = key;
+    final saved = await SecureKeyStore.write('ai_api_key', key);
+    if (!saved) {
+      // Do not lose the key when the platform store is unavailable.
+      await _prefs?.setString('ai_api_key', key);
+    } else {
+      await _prefs?.remove('ai_api_key');
+    }
     notifyListeners();
   }
 
   String get model =>
       _prefs?.getString('ai_model') ??
       providers[provider]?.model ??
-      'deepseek-chat';
+      'gemini-2.5-flash';
   Future<void> setModel(String value) async {
     await _prefs?.setString('ai_model', value.trim());
+    notifyListeners();
+  }
+
+  /// Optional backup provider. When the main provider fails (bad key, quota,
+  /// network), AiService retries once on this provider instead of failing.
+  String get backupProvider =>
+      _prefs?.getString('ai_backup_provider') ?? 'openrouter';
+  Future<void> setBackupProvider(String value) async {
+    await _prefs?.setString('ai_backup_provider', value);
+    final preset = providers[value];
+    if (preset != null && preset.baseUrl.isNotEmpty) {
+      await _prefs?.setString('ai_backup_base_url', preset.baseUrl);
+      await _prefs?.setString('ai_backup_model', preset.model);
+    }
+    notifyListeners();
+  }
+
+  String get backupBaseUrl =>
+      _prefs?.getString('ai_backup_base_url') ??
+      providers[backupProvider]?.baseUrl ??
+      '';
+  Future<void> setBackupBaseUrl(String value) async {
+    await _prefs?.setString('ai_backup_base_url', value.trim());
+    notifyListeners();
+  }
+
+  /// Private OpenRouter API key (encrypted at rest).
+  String get backupApiKey {
+    if (_secureBackupApiKey.isNotEmpty) return _secureBackupApiKey;
+    return _prefs?.getString('ai_backup_api_key') ?? '';
+  }
+
+  Future<void> setBackupApiKey(String value) async {
+    final key = value.trim();
+    _secureBackupApiKey = key;
+    final saved = await SecureKeyStore.write('ai_backup_api_key', key);
+    if (!saved) {
+      await _prefs?.setString('ai_backup_api_key', key);
+    } else {
+      await _prefs?.remove('ai_backup_api_key');
+    }
+    notifyListeners();
+  }
+
+  String get backupModel =>
+      _prefs?.getString('ai_backup_model') ??
+      providers[backupProvider]?.model ??
+      '';
+  Future<void> setBackupModel(String value) async {
+    await _prefs?.setString('ai_backup_model', value.trim());
+    notifyListeners();
+  }
+
+  bool get hasBackupProvider =>
+      backupBaseUrl.isNotEmpty &&
+      backupModel.isNotEmpty &&
+      (backupApiKey.isNotEmpty || backupBaseUrl.contains('127.0.0.1'));
+
+  /// When the Gemini model list was last checked.
+  DateTime? get geminiModelChecked {
+    final ms = _prefs?.getInt('gemini_model_checked_ms');
+    if (ms == null || ms <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  Future<void> setGeminiModelChecked(DateTime value) async {
+    await _prefs?.setInt(
+      'gemini_model_checked_ms',
+      value.millisecondsSinceEpoch,
+    );
+    notifyListeners();
+  }
+
+  /// Sets Gemini as the main provider and OpenRouter as the only backup.
+  Future<void> useGeminiWithOpenRouterBackup({
+    required String geminiKey,
+    String openRouterKey = '',
+    String? model,
+  }) async {
+    await setProvider('gemini');
+    await setApiKey(geminiKey);
+    if (model != null && model.trim().isNotEmpty) {
+      await setModel(model);
+    }
+    await setBackupProvider('openrouter');
+    if (openRouterKey.trim().isNotEmpty) {
+      await setBackupApiKey(openRouterKey);
+    }
+    await _prefs?.setString('ai_pipeline', 'gemini_openrouter');
+    notifyListeners();
+  }
+
+  /// True when the user runs the Gemini -> OpenRouter pipeline.
+  bool get usesGeminiPipeline =>
+      _prefs?.getString('ai_pipeline') == 'gemini_openrouter';
+
+  /// Google Safe Browsing API key for JARVIS SENTINEL website checks.
+  String get sentinelSafeBrowsingKey =>
+      _prefs?.getString('sentinel_safe_browsing_key') ?? '';
+  Future<void> setSentinelSafeBrowsingKey(String value) async {
+    await _prefs?.setString('sentinel_safe_browsing_key', value.trim());
+    notifyListeners();
+  }
+
+  /// Allow SENTINEL to run a background safety scan on app start.
+  bool get sentinelAutoScan => _prefs?.getBool('sentinel_auto_scan') ?? false;
+  Future<void> setSentinelAutoScan(bool value) async {
+    await _prefs?.setBool('sentinel_auto_scan', value);
     notifyListeners();
   }
 
@@ -257,8 +446,7 @@ class SettingsService extends ChangeNotifier {
   }
 
   /// Whether to prioritize ultra-realistic neural human voices over offline TTS.
-  bool get useNeuralVoice =>
-      _prefs?.getBool('jarvis_use_neural_voice') ?? true;
+  bool get useNeuralVoice => _prefs?.getBool('jarvis_use_neural_voice') ?? true;
   Future<void> setUseNeuralVoice(bool value) async {
     await _prefs?.setBool('jarvis_use_neural_voice', value);
     notifyListeners();
@@ -327,7 +515,8 @@ class SettingsService extends ChangeNotifier {
 
   /// Smart Home / Home Assistant URL (e.g. http://192.168.1.100:8123)
   String get homeAssistantUrl =>
-      _prefs?.getString('smart_home_ha_url') ?? 'http://homeassistant.local:8123';
+      _prefs?.getString('smart_home_ha_url') ??
+      'http://homeassistant.local:8123';
   Future<void> setHomeAssistantUrl(String value) async {
     await _prefs?.setString('smart_home_ha_url', value.trim());
     notifyListeners();
@@ -342,8 +531,7 @@ class SettingsService extends ChangeNotifier {
   }
 
   /// Whether Smart Home integration is enabled
-  bool get smartHomeEnabled =>
-      _prefs?.getBool('smart_home_enabled') ?? true;
+  bool get smartHomeEnabled => _prefs?.getBool('smart_home_enabled') ?? true;
   Future<void> setSmartHomeEnabled(bool value) async {
     await _prefs?.setBool('smart_home_enabled', value);
     notifyListeners();
@@ -374,8 +562,7 @@ class SettingsService extends ChangeNotifier {
   }
 
   /// Commute travel mode: 'driving', 'transit', 'walking', 'cycling'
-  String get commuteMode =>
-      _prefs?.getString('commute_mode') ?? 'driving';
+  String get commuteMode => _prefs?.getString('commute_mode') ?? 'driving';
   Future<void> setCommuteMode(String value) async {
     await _prefs?.setString('commute_mode', value);
     notifyListeners();
@@ -390,8 +577,7 @@ class SettingsService extends ChangeNotifier {
   }
 
   /// Jarvis Eye Multimodal Camera Perception
-  bool get jarvisEyeEnabled =>
-      _prefs?.getBool('jarvis_eye_enabled') ?? true;
+  bool get jarvisEyeEnabled => _prefs?.getBool('jarvis_eye_enabled') ?? true;
   Future<void> setJarvisEyeEnabled(bool value) async {
     await _prefs?.setBool('jarvis_eye_enabled', value);
     notifyListeners();

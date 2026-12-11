@@ -3,6 +3,7 @@ package com.privateagent.private_agent
 import android.app.ActivityManager
 import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -176,33 +177,92 @@ class MainActivity : FlutterActivity() {
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
+    /**
+     * Phone lifted: capture the front camera first, then the back camera.
+     * Both frames are saved to the gallery (Pictures/JARVIS Sentry) and sent to
+     * Flutter, which forwards them to Telegram and WhatsApp.
+     */
     private fun triggerSentryAlarm(deltaMagnitude: Float) {
         mainHandler.post {
-            captureFrontCameraPhotoSilent { photoBase64, photoPath ->
-                val payload = mapOf(
-                    "type" to "sentry_breach",
-                    "timestamp" to System.currentTimeMillis(),
-                    "delta" to deltaMagnitude.toDouble(),
-                    "base64" to (photoBase64 ?: ""),
-                    "path" to (photoPath ?: "")
-                )
-                accessibilityChannel?.invokeMethod("onSentryMovementDetected", payload)
+            captureCameraPhotoSilent(CameraCharacteristics.LENS_FACING_FRONT, "front") { frontB64, frontPath ->
+                mainHandler.postDelayed({
+                    captureCameraPhotoSilent(CameraCharacteristics.LENS_FACING_BACK, "back") { backB64, backPath ->
+                        val payload = mapOf(
+                            "type" to "sentry_breach",
+                            "timestamp" to System.currentTimeMillis(),
+                            "delta" to deltaMagnitude.toDouble(),
+                            "frontBase64" to (frontB64 ?: ""),
+                            "frontPath" to (frontPath ?: ""),
+                            "backBase64" to (backB64 ?: ""),
+                            "backPath" to (backPath ?: ""),
+                            "gallerySaved" to ((frontPath ?: "").isNotEmpty() || (backPath ?: "").isNotEmpty()),
+                            // Legacy keys keep old callers working.
+                            "base64" to (frontB64 ?: ""),
+                            "path" to (frontPath ?: "")
+                        )
+                        accessibilityChannel?.invokeMethod("onSentryMovementDetected", payload)
+                    }
+                }, 900L)
             }
         }
     }
 
-    private fun captureFrontCameraPhotoSilent(onCaptured: (String?, String?) -> Unit) {
+    /** Copies a sentry frame into the phone gallery. API 29+ needs no permission. */
+    private fun saveSentryImageToGallery(
+        bytes: ByteArray,
+        displayName: String,
+        folder: String = "Pictures/JARVIS Sentry"
+    ): Boolean {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.DATE_ADDED, System.currentTimeMillis() / 1000)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, folder)
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return false
+            contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+            }
+            true
+        } catch (e: Exception) {
+            android.util.Log.w("SENTRY_WATCHDOG", "Gallery save failed: ${e.message}")
+            false
+        }
+    }
+
+    private fun captureCameraPhotoSilent(
+        lensFacing: Int,
+        label: String,
+        onCaptured: (String?, String?) -> Unit
+    ) {
+        var finished = false
+        fun finish(result: String?, path: String?) {
+            if (finished) return
+            finished = true
+            onCaptured(result, path)
+        }
+        // A camera that never opens must not stall the alert forever.
+        mainHandler.postDelayed({ finish(null, null) }, 7000L)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-                val frontCameraId = cm?.cameraIdList?.firstOrNull { id ->
-                    val chars = cm.getCameraCharacteristics(id)
-                    chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
-                } ?: cm?.cameraIdList?.firstOrNull()
+                val cameraId = cm?.cameraIdList?.firstOrNull { id ->
+                    val chars = cm?.getCameraCharacteristics(id)
+                    chars?.get(CameraCharacteristics.LENS_FACING) == lensFacing
+                }
 
-                if (frontCameraId != null && cm != null) {
+                if (cameraId != null && cm != null) {
                     val photoDir = File(cacheDir, "sentry_snapshots").apply { mkdirs() }
-                    val photoFile = File(photoDir, "sentry_intruder_${System.currentTimeMillis()}.jpg")
+                    val stamp = System.currentTimeMillis()
+                    val photoFile = File(photoDir, "sentry_${label}_$stamp.jpg")
 
                     val reader = android.media.ImageReader.newInstance(640, 480, android.graphics.ImageFormat.JPEG, 2)
                     reader.setOnImageAvailableListener({ ir ->
@@ -214,15 +274,15 @@ class MainActivity : FlutterActivity() {
                                 buffer.get(bytes)
                                 img.close()
                                 photoFile.writeBytes(bytes)
-                                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                                onCaptured(b64, photoFile.absolutePath)
+                                saveSentryImageToGallery(bytes, "jarvis_sentry_${label}_$stamp.jpg")
+                                finish(Base64.encodeToString(bytes, Base64.NO_WRAP), photoFile.absolutePath)
                                 return@setOnImageAvailableListener
                             }
                         } catch (_: Exception) {}
-                        onCaptured(null, null)
+                        finish(null, null)
                     }, mainHandler)
 
-                    cm.openCamera(frontCameraId, object : CameraDevice.StateCallback() {
+                    cm.openCamera(cameraId, object : CameraDevice.StateCallback() {
                         override fun onOpened(camera: CameraDevice) {
                             try {
                                 val captureBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
@@ -239,33 +299,33 @@ class MainActivity : FlutterActivity() {
                                             }, mainHandler)
                                         } catch (_: Exception) {
                                             try { camera.close() } catch (_: Exception) {}
-                                            onCaptured(null, null)
+                                            finish(null, null)
                                         }
                                     }
                                     override fun onConfigureFailed(session: android.hardware.camera2.CameraCaptureSession) {
                                         try { camera.close() } catch (_: Exception) {}
-                                        onCaptured(null, null)
+                                        finish(null, null)
                                     }
                                 }, mainHandler)
                             } catch (e: Exception) {
                                 try { camera.close() } catch (_: Exception) {}
-                                onCaptured(null, null)
+                                finish(null, null)
                             }
                         }
                         override fun onDisconnected(camera: CameraDevice) {
                             try { camera.close() } catch (_: Exception) {}
-                            onCaptured(null, null)
+                            finish(null, null)
                         }
                         override fun onError(camera: CameraDevice, error: Int) {
                             try { camera.close() } catch (_: Exception) {}
-                            onCaptured(null, null)
+                            finish(null, null)
                         }
                     }, mainHandler)
                     return
                 }
             }
         } catch (_: Exception) {}
-        onCaptured(null, null)
+        finish(null, null)
     }
 
     // -----------------------------------------------------------------
@@ -890,6 +950,15 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "pasteText" -> {
+                        val service = AgentAccessibilityService.instance
+                        if (service == null) {
+                            result.error("SERVICE_OFF", "Accessibility service is not enabled", null)
+                        } else {
+                            result.success(service.pasteIntoFocused())
+                        }
+                    }
+
                     "pressKey" -> {
                         val key = call.argument<String>("key") ?: ""
                         if (service == null) {
@@ -1259,6 +1328,24 @@ class MainActivity : FlutterActivity() {
                     // ---------------------------------------------------------
                     // 5. Tactical Sentry Mode Anti-Theft Watchdog
                     // ---------------------------------------------------------
+                    "saveImageToGallery" -> {
+                        try {
+                            val b64 = call.argument<String>("base64") ?: ""
+                            val name = call.argument<String>("name")
+                                ?: "jarvis_image_${System.currentTimeMillis()}.jpg"
+                            val folder = call.argument<String>("folder")
+                                ?: "Pictures/JARVIS AI"
+                            if (b64.isEmpty()) {
+                                result.error("EMPTY_IMAGE", "No image data received.", null)
+                            } else {
+                                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                result.success(saveSentryImageToGallery(bytes, name, folder))
+                            }
+                        } catch (e: Exception) {
+                            result.error("GALLERY_SAVE_FAILED", e.message, null)
+                        }
+                    }
+
                     "startSentryMode" -> {
                         try {
                             if (sensorManager == null) {
@@ -1359,6 +1446,288 @@ class MainActivity : FlutterActivity() {
                             result.success(arpList)
                         } catch (e: Exception) {
                             result.success(emptyList<Map<String, String>>())
+                        }
+                    }
+
+                    // ---------------------------------------------------------
+                    // 9. JARVIS PHONE ATLAS — settings, device, app and network
+                    // ---------------------------------------------------------
+                    "openSettingsPage" -> {
+                        val page = call.argument<String>("page") ?: "root"
+                        val action = when (page) {
+                            "wifi" -> Settings.ACTION_WIFI_SETTINGS
+                            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+                            "mobile_data" -> Settings.ACTION_DATA_ROAMING_SETTINGS
+                            "data_usage" -> Settings.ACTION_DATA_USAGE_SETTINGS
+                            "hotspot" -> "android.settings.TETHER_SETTINGS"
+                            "vpn" -> Settings.ACTION_VPN_SETTINGS
+                            "airplane" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+                            "display" -> Settings.ACTION_DISPLAY_SETTINGS
+                            "screen_timeout" -> Settings.ACTION_DISPLAY_SETTINGS
+                            "font_size" -> Settings.ACTION_DISPLAY_SETTINGS
+                            "auto_rotate" -> Settings.ACTION_DISPLAY_SETTINGS
+                            "sound" -> Settings.ACTION_SOUND_SETTINGS
+                            "do_not_disturb" -> "android.settings.ZEN_MODE_SETTINGS"
+                            "notifications" -> Settings.ACTION_NOTIFICATION_SETTINGS
+                            "app_notifications" -> Settings.ACTION_NOTIFICATION_SETTINGS
+                            "battery" -> Settings.ACTION_POWER_USAGE_SUMMARY
+                            "battery_saver" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+                            "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+                            "apps" -> Settings.ACTION_APPLICATION_SETTINGS
+                            "default_apps" -> Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS
+                            "usage_access" -> Settings.ACTION_USAGE_ACCESS_SETTINGS
+                            "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+                            "privacy" -> "android.settings.PRIVACY_SETTINGS"
+                            "permissions" -> "android.settings.PRIVACY_SETTINGS"
+                            "security" -> Settings.ACTION_SECURITY_SETTINGS
+                            "device_admin" -> Settings.ACTION_DEVICE_ADMIN_SETTINGS
+                            "unknown_sources" -> "android.settings.MANAGE_UNKNOWN_APP_SOURCES"
+                            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+                            "captioning" -> Settings.ACTION_CAPTIONING_SETTINGS
+                            "overlay" -> Settings.ACTION_MANAGE_OVERLAY_PERMISSION
+                            "notification_listener" -> Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+                            "battery_optimization" -> Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+                            "language" -> Settings.ACTION_LOCALE_SETTINGS
+                            "keyboard" -> Settings.ACTION_INPUT_METHOD_SETTINGS
+                            "date_time" -> Settings.ACTION_DATE_SETTINGS
+                            "accounts" -> Settings.ACTION_SYNC_SETTINGS
+                            "system_update" -> Settings.ACTION_SYSTEM_UPDATE_SETTINGS
+                            "developer" -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+                            "cast" -> "android.settings.CAST_SETTINGS"
+                            "nfc" -> Settings.ACTION_NFC_SETTINGS
+                            "print" -> Settings.ACTION_PRINT_SETTINGS
+                            else -> Settings.ACTION_SETTINGS
+                        }
+                        try {
+                            val intent = Intent(action).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                if (page == "overlay" || page == "unknown_sources") {
+                                    data = Uri.parse("package:$packageName")
+                                }
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            try {
+                                startActivity(
+                                    Intent(Settings.ACTION_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                                result.success(true)
+                            } catch (e2: Exception) {
+                                result.success(false)
+                            }
+                        }
+                    }
+
+                    "openPackageSettings" -> {
+                        val pkg = call.argument<String>("package") ?: packageName
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", pkg, null)
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+
+                    "getForegroundPackage" -> {
+                        try {
+                            result.success(
+                                AgentAccessibilityService.instance
+                                    ?.rootInActiveWindow?.packageName?.toString()
+                            )
+                        } catch (e: Exception) {
+                            result.success(null)
+                        }
+                    }
+
+                    "getLastKnownLocation" -> {
+                        try {
+                            val lm = getSystemService(Context.LOCATION_SERVICE)
+                                as android.location.LocationManager
+                            var best: android.location.Location? = null
+                            for (provider in listOf(
+                                android.location.LocationManager.GPS_PROVIDER,
+                                android.location.LocationManager.NETWORK_PROVIDER,
+                                android.location.LocationManager.PASSIVE_PROVIDER
+                            )) {
+                                val loc = try {
+                                    lm.getLastKnownLocation(provider)
+                                } catch (e: SecurityException) {
+                                    null
+                                }
+                                if (loc != null && (best == null || loc.time > best.time)) {
+                                    best = loc
+                                }
+                            }
+                            if (best == null) {
+                                result.success(null)
+                            } else {
+                                result.success(mapOf(
+                                    "lat" to best.latitude,
+                                    "lon" to best.longitude,
+                                    "accuracy" to best.accuracy.toDouble(),
+                                    "ageMs" to (System.currentTimeMillis() - best.time)
+                                ))
+                            }
+                        } catch (e: Exception) {
+                            result.success(null)
+                        }
+                    }
+
+                    "getDeviceProfile" -> {
+                        try {
+                            val metrics = resources.displayMetrics
+                            val bm = getSystemService(Context.BATTERY_SERVICE)
+                                as? android.os.BatteryManager
+                            val am = getSystemService(Context.ACTIVITY_SERVICE)
+                                as android.app.ActivityManager
+                            val memory = android.app.ActivityManager.MemoryInfo()
+                            am.getMemoryInfo(memory)
+                            val stat = android.os.StatFs(filesDir.path)
+                            val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
+                                as android.net.ConnectivityManager
+                            val caps = cm.activeNetwork?.let {
+                                cm.getNetworkCapabilities(it)
+                            }
+                            val sensors = try {
+                                (getSystemService(Context.SENSOR_SERVICE)
+                                    as android.hardware.SensorManager)
+                                    .getSensorList(android.hardware.Sensor.TYPE_ALL).size
+                            } catch (e: Exception) { 0 }
+                            val bluetoothOn = try {
+                                (getSystemService(Context.BLUETOOTH_SERVICE)
+                                    as android.bluetooth.BluetoothManager)
+                                    .adapter?.isEnabled ?: false
+                            } catch (e: Exception) { false }
+                            val nfcOn = try {
+                                android.nfc.NfcAdapter.getDefaultAdapter(this)
+                                    ?.isEnabled ?: false
+                            } catch (e: Exception) { false }
+                            result.success(mapOf(
+                                "manufacturer" to android.os.Build.MANUFACTURER,
+                                "model" to android.os.Build.MODEL,
+                                "brand" to android.os.Build.BRAND,
+                                "device" to android.os.Build.DEVICE,
+                                "androidVersion" to android.os.Build.VERSION.RELEASE,
+                                "sdkInt" to android.os.Build.VERSION.SDK_INT,
+                                "cpuCores" to Runtime.getRuntime().availableProcessors(),
+                                "cpuAbi" to android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty(),
+                                "totalRamMb" to (memory.totalMem / (1024 * 1024)).toInt(),
+                                "availRamMb" to (memory.availMem / (1024 * 1024)).toInt(),
+                                "totalStorageGb" to String.format(
+                                    java.util.Locale.US, "%.1f",
+                                    stat.totalBytes / (1024.0 * 1024.0 * 1024.0)
+                                ),
+                                "freeStorageGb" to String.format(
+                                    java.util.Locale.US, "%.1f",
+                                    stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
+                                ),
+                                "screenWidth" to metrics.widthPixels,
+                                "screenHeight" to metrics.heightPixels,
+                                "densityDpi" to metrics.densityDpi,
+                                "batteryPercent" to (bm?.getIntProperty(
+                                    android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY
+                                ) ?: -1),
+                                "charging" to (bm?.isCharging ?: false),
+                                "wifi" to (caps?.hasTransport(
+                                    android.net.NetworkCapabilities.TRANSPORT_WIFI
+                                ) == true),
+                                "mobileData" to (caps?.hasTransport(
+                                    android.net.NetworkCapabilities.TRANSPORT_CELLULAR
+                                ) == true),
+                                "bluetooth" to bluetoothOn,
+                                "nfc" to nfcOn,
+                                "sensors" to sensors,
+                                "appsCount" to packageManager.getInstalledPackages(0).size,
+                                "scannedAt" to System.currentTimeMillis()
+                            ))
+                        } catch (e: Exception) {
+                            result.error("PROFILE_FAILED", e.message, null)
+                        }
+                    }
+
+                    "getInstalledPackages" -> {
+                        try {
+                            val pm = packageManager
+                            val apps = pm.getInstalledPackages(0).mapNotNull { info ->
+                                val appInfo = info.applicationInfo ?: return@mapNotNull null
+                                val label = try {
+                                    appInfo.loadLabel(pm).toString()
+                                } catch (e: Exception) { info.packageName }
+                                mapOf(
+                                    "package" to info.packageName,
+                                    "label" to label,
+                                    "version" to (info.versionName ?: ""),
+                                    "versionCode" to (if (android.os.Build.VERSION.SDK_INT >= 28)
+                                        info.longVersionCode else info.versionCode.toLong()),
+                                    "system" to ((appInfo.flags and
+                                        android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0),
+                                    "installedAt" to info.firstInstallTime,
+                                    "updatedAt" to info.lastUpdateTime,
+                                    "targetSdk" to appInfo.targetSdkVersion
+                                )
+                            }.sortedBy { (it["label"] as String).lowercase() }
+                            result.success(apps)
+                        } catch (e: Exception) {
+                            result.success(emptyList<Map<String, Any>>())
+                        }
+                    }
+
+                    "getNetworkProfile" -> {
+                        try {
+                            val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
+                                as android.net.ConnectivityManager
+                            val active = cm.activeNetwork
+                            val caps = active?.let { cm.getNetworkCapabilities(it) }
+                            val link = active?.let { cm.getLinkProperties(it) }
+                            val proxy = try {
+                                val p = cm.defaultProxy
+                                if (p == null || p == android.net.Proxy.NO_PROXY) ""
+                                else "${p.type} ${p.host}:${p.port}"
+                            } catch (e: Exception) { "" }
+                            val privateDns = try {
+                                Settings.Global.getString(
+                                    contentResolver, "private_dns_mode"
+                                ) ?: "unknown"
+                            } catch (e: Exception) { "unknown" }
+                            val wifiManager = applicationContext
+                                .getSystemService(Context.WIFI_SERVICE)
+                                as? android.net.wifi.WifiManager
+                            val wifiInfo = try { wifiManager?.connectionInfo } catch (e: Exception) { null }
+                            result.success(mapOf(
+                                "connected" to (active != null),
+                                "wifi" to (caps?.hasTransport(
+                                    android.net.NetworkCapabilities.TRANSPORT_WIFI
+                                ) == true),
+                                "cellular" to (caps?.hasTransport(
+                                    android.net.NetworkCapabilities.TRANSPORT_CELLULAR
+                                ) == true),
+                                "vpn" to (caps?.hasTransport(
+                                    android.net.NetworkCapabilities.TRANSPORT_VPN
+                                ) == true),
+                                "validated" to (caps?.hasCapability(
+                                    android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED
+                                ) == true),
+                                "metered" to cm.isActiveNetworkMetered,
+                                "proxy" to proxy,
+                                "privateDns" to privateDns,
+                                "ip" to (link?.linkAddresses
+                                    ?.firstOrNull { it.address is java.net.Inet4Address }
+                                    ?.address?.hostAddress ?: ""),
+                                "dns" to (link?.dnsServers
+                                    ?.joinToString(", ") { it.hostAddress ?: "" } ?: ""),
+                                "linkSpeedMbps" to (wifiInfo?.linkSpeed ?: 0),
+                                "rssi" to (wifiInfo?.rssi ?: 0),
+                                "ssid" to (wifiInfo?.ssid
+                                    ?.takeIf { it != "<unknown ssid>" } ?: "")
+                            ))
+                        } catch (e: Exception) {
+                            result.success(emptyMap<String, Any>())
                         }
                     }
 

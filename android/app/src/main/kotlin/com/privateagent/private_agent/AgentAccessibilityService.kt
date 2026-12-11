@@ -374,6 +374,22 @@ class AgentAccessibilityService : AccessibilityService() {
         return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
+    /**
+     * Pastes the clipboard into the focused editable node, or the first
+     * editable node on screen. Used by the Build Studio handoff for apps that
+     * reject ACTION_SET_TEXT.
+     */
+    fun pasteIntoFocused(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        var target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (target == null || !target.isEditable) {
+            target = findFirstEditable(root)
+        }
+        if (target == null) return false
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        return target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+    }
+
     private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null
         if (node.isEditable && node.isVisibleToUser && node.isEnabled) return node

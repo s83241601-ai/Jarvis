@@ -11,6 +11,7 @@ import '../models/skill.dart';
 import '../models/task_history_entry.dart';
 import '../models/task_step.dart';
 import 'ai_service.dart';
+import 'ai_toolkit_service.dart';
 import 'app_launcher_service.dart';
 import 'recovery_engine.dart';
 import 'screen_automation_service.dart';
@@ -344,11 +345,40 @@ class TaskExecutor extends ChangeNotifier {
     }
   }
 
-  Future<TaskStatus> _aiLoop(String goal, SettingsService settings) async {
+  /// Builds the goal text for a recovery run after another AI gives advice.
+  static String buildAdviceGoal(String goal, String advice) {
+    return '$goal\n\nA second AI reviewed the failed attempt and suggests:\n'
+        '$advice\nFollow this advice now. Start from the current screen.';
+  }
+
+  /// Asks another AI for a fix. Returns an empty string when no advice comes.
+  Future<String> _askAdvice(String goal, String reason) async {
+    try {
+      final advice = await AiToolkitService.instance.askHelp(
+        'An Android screen automation task failed. Goal: $goal. '
+        'Reason: $reason. What should be done differently?',
+      );
+      final clean = advice.trim();
+      if (clean.length < 20) return '';
+      return clean;
+    } catch (e) {
+      debugPrint('[TaskExecutor] Second opinion failed: $e');
+      return '';
+    }
+  }
+
+  Future<TaskStatus> _aiLoop(
+    String goal,
+    SettingsService settings, {
+    bool allowAdviceRetry = true,
+    int? stepLimit,
+  }) async {
     final history = <Map<String, String>>[];
     var parseFailures = 0;
+    var aiFailures = 0;
+    final limit = stepLimit ?? settings.maxSteps;
 
-    while (step < settings.maxSteps) {
+    while (step < limit) {
       if (_cancelRequested) {
         _log(ChatMessage.system('Task cancelled by user.'));
         return TaskStatus.cancelled;
@@ -392,8 +422,22 @@ class TaskExecutor extends ChangeNotifier {
           history: history,
         );
       } on AiException catch (e) {
+        aiFailures++;
         _log(ChatMessage.error('AI request failed: $e'));
-        return TaskStatus.failed;
+        if (aiFailures >= 2) {
+          final advice = await _askAdvice(
+            goal,
+            'The AI provider refused twice.',
+          );
+          if (advice.isNotEmpty) {
+            _log(ChatMessage.system('Second opinion: $advice'));
+          }
+          return TaskStatus.failed;
+        }
+        // One retry after a short pause. The backup provider may answer.
+        _log(ChatMessage.system('Retrying the AI request once…'));
+        await Future.delayed(const Duration(seconds: 2));
+        continue;
       }
 
       debugPrint('[TaskExecutor] Model raw output step $step: "$raw"');
@@ -401,7 +445,9 @@ class TaskExecutor extends ChangeNotifier {
       final decision = TaskStep.tryParse(raw);
       if (decision == null) {
         parseFailures++;
-        final preview = raw.trim().length > 80 ? '${raw.trim().substring(0, 80)}…' : raw.trim();
+        final preview = raw.trim().length > 80
+            ? '${raw.trim().substring(0, 80)}…'
+            : raw.trim();
         _log(
           ChatMessage.error(
             'Could not parse AI output as an action JSON (attempt $parseFailures): "$preview"',
@@ -462,10 +508,29 @@ class TaskExecutor extends ChangeNotifier {
 
     _log(
       ChatMessage.error(
-        'Reached the maximum of ${settings.maxSteps} steps without '
-        'completing the goal.',
+        'Reached the maximum of $limit steps without completing the goal.',
       ),
     );
+
+    // Self-recovery: ask another AI for a fix, then try a short run again.
+    if (allowAdviceRetry && !_cancelRequested) {
+      final advice = await _askAdvice(goal, 'The step limit was reached.');
+      if (advice.isNotEmpty) {
+        _log(
+          ChatMessage.system(
+            'Another AI suggests the following. Trying again from here.',
+          ),
+        );
+        _log(ChatMessage.system(advice));
+        step = 0;
+        return _aiLoop(
+          buildAdviceGoal(goal, advice),
+          settings,
+          allowAdviceRetry: false,
+          stepLimit: 6,
+        );
+      }
+    }
     return TaskStatus.failed;
   }
   // ------------------------------------------------------------------

@@ -86,12 +86,9 @@ class MacroRecorderService extends ChangeNotifier {
 
     final steps = distillEventsIntoSteps(rawEvents);
     if (steps.isEmpty) {
-      // Provide at least a placeholder click step if user stopped immediately
-      steps.add(const TaskStep(
-        action: TaskStep.actionWait,
-        params: {'ms': 500},
-        reasoning: 'Autonomous macro initial wait',
-      ));
+      // Nothing was recorded, so saving a skill would be useless.
+      notifyListeners();
+      return null;
     }
 
     // 1. Save into SkillMemoryService

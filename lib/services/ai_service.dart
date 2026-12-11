@@ -1,9 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import 'ai_toolkit_service.dart';
+import 'build_studio_service.dart';
+import 'navigation_service.dart';
 import 'conversational_memory_service.dart';
+import 'gemini_model_service.dart';
 import 'hermes_evolution_service.dart';
 import 'personality_service.dart';
 import 'settings_service.dart';
@@ -53,6 +58,12 @@ enum JarvisIntentType {
   multiTaskDump,
   opticalSolver,
   networkAudit,
+  phoneAtlas,
+  sentinel,
+  gameMate,
+  buildStudio,
+  navigation,
+  aiTool,
 }
 
 class JarvisIntent {
@@ -118,6 +129,25 @@ class JarvisIntent {
       );
     }
 
+    // 0c-2. Map & route check: "from Delhi to Jaipur" briefs the distance and
+    // time, then opens Google Maps directions. Any two places work.
+    if (NavigationService.isNavigationRequest(command)) {
+      return JarvisIntent(
+        type: JarvisIntentType.navigation,
+        spoken: 'Calculating the route, sir.',
+        toolArg: command,
+      );
+    }
+
+    // 0c-3. AI toolkit: image, video, prompt creation, and second opinions.
+    if (AiToolkitService.detectKind(command) != null) {
+      return JarvisIntent(
+        type: JarvisIntentType.aiTool,
+        spoken: 'AI creation lab online, sir.',
+        toolArg: command,
+      );
+    }
+
     // 0d. Proactive Commute & Traffic check
     if (lower.contains('traffic') ||
         lower.contains('commute') ||
@@ -132,17 +162,33 @@ class JarvisIntent {
     }
 
     // 0e. Sentry Protocol & Sentry Mode check (Sentry Mode == Sentry Protocol)
-    if (lower.contains('sentry') ||
-        lower.contains('centry') ||
-        lower.contains('century protocol') ||
-        lower.contains('century mode') ||
-        lower.contains('guard my phone') ||
-        lower.contains('watch my phone') ||
-        lower.contains('anti theft') ||
-        lower.contains('anti-theft') ||
-        lower.contains('watchdog protocol') ||
-        lower.contains('watchdog mode')) {
-      final isDisarm = lower.contains('deactivat') ||
+    // Questions such as "what is a motion detector" must not arm the watchdog.
+    final isSentryQuestion = RegExp(
+      r'^(what|who|where|when|why|how|explain|tell\s+me|define|is\s+it|are\s+you|do\s+you)\b',
+      caseSensitive: false,
+    ).hasMatch(lower);
+    if (!isSentryQuestion &&
+        (lower.contains('sentry') ||
+            lower.contains('centry') ||
+            lower.contains('century protocol') ||
+            lower.contains('century mode') ||
+            lower.contains('guard my phone') ||
+            lower.contains('watch my phone') ||
+            lower.contains('keep my phone safe') ||
+            lower.contains('keep an eye on my phone') ||
+            lower.contains('keep an eye on the phone') ||
+            lower.contains('keep an eye on phone') ||
+            lower.contains('protect my phone') ||
+            lower.contains('phone guard') ||
+            lower.contains('motion detector') ||
+            lower.contains('motion alert') ||
+            lower.contains('motion sensor') ||
+            lower.contains('anti theft') ||
+            lower.contains('anti-theft') ||
+            lower.contains('watchdog protocol') ||
+            lower.contains('watchdog mode'))) {
+      final isDisarm =
+          lower.contains('deactivat') ||
           lower.contains('disarm') ||
           lower.contains('turn off') ||
           lower.contains('disable') ||
@@ -164,7 +210,11 @@ class JarvisIntent {
         lower.contains('zero touch') ||
         lower.contains('touchless') ||
         lower.contains('hand wave gesture')) {
-      final isOff = lower.contains('off') || lower.contains('disable') || lower.contains('deactivat') || lower.contains('stop');
+      final isOff =
+          lower.contains('off') ||
+          lower.contains('disable') ||
+          lower.contains('deactivat') ||
+          lower.contains('stop');
       return JarvisIntent(
         type: JarvisIntentType.airGestures,
         spoken: isOff
@@ -218,10 +268,16 @@ class JarvisIntent {
         lower.contains('floating assistant') ||
         lower.contains('screen copilot') ||
         lower.contains('screen assistant')) {
-      final isOff = lower.contains('hide') || lower.contains('close') || lower.contains('stop') || lower.contains('dismiss');
+      final isOff =
+          lower.contains('hide') ||
+          lower.contains('close') ||
+          lower.contains('stop') ||
+          lower.contains('dismiss');
       return JarvisIntent(
         type: JarvisIntentType.floatingCopilot,
-        spoken: isOff ? 'Floating co-pilot dismissed, sir.' : 'Holographic floating co-pilot active, sir.',
+        spoken: isOff
+            ? 'Floating co-pilot dismissed, sir.'
+            : 'Holographic floating co-pilot active, sir.',
         toolArg: command,
       );
     }
@@ -245,10 +301,16 @@ class JarvisIntent {
     if (lower.startsWith('brain dump') ||
         lower.startsWith('process this dump') ||
         lower.startsWith('decouple:') ||
-        (lower.contains(' and ') && (lower.contains('remind') || lower.contains('schedule')) && (lower.contains('draft') || lower.contains('whatsapp') || lower.contains('todo') || lower.contains('calculate')))) {
+        (lower.contains(' and ') &&
+            (lower.contains('remind') || lower.contains('schedule')) &&
+            (lower.contains('draft') ||
+                lower.contains('whatsapp') ||
+                lower.contains('todo') ||
+                lower.contains('calculate')))) {
       return JarvisIntent(
         type: JarvisIntentType.multiTaskDump,
-        spoken: 'Deconstructing chaotic multi-task dump into parallel directives, sir.',
+        spoken:
+            'Deconstructing chaotic multi-task dump into parallel directives, sir.',
         toolArg: command,
       );
     }
@@ -269,7 +331,74 @@ class JarvisIntent {
       );
     }
 
-    // 0n. Network Cyber Security Audit check
+    // 0l. Game Mate check: learn and play a game on screen.
+    final gameWords =
+        (lower.contains('play') &&
+            (lower.contains('game') ||
+                lower.contains('with me') ||
+                lower.contains("let's play") ||
+                lower.contains('lets play') ||
+                lower.contains('you play'))) ||
+        lower.contains('game mate') ||
+        lower.contains('your turn');
+    if (gameWords &&
+        !lower.contains('music') &&
+        !lower.contains('song') &&
+        !lower.contains('video') &&
+        !lower.contains('movie')) {
+      return JarvisIntent(
+        type: JarvisIntentType.gameMate,
+        spoken: 'Game Mate online, sir.',
+        toolArg: command,
+      );
+    }
+
+    // 0n. Build Studio: any development task goes to ChatGPT, then Freebuff.
+    if (BuildStudioService.isDevelopmentTask(lower)) {
+      return JarvisIntent(
+        type: JarvisIntentType.buildStudio,
+        spoken: 'Build Studio online, sir.',
+        toolArg: command,
+      );
+    }
+
+    // 0m. Phone Atlas check: screen maps, settings paths, app intelligence.
+    if (lower.contains('phone atlas') ||
+        lower.contains('device report') ||
+        lower.contains('app inventory') ||
+        lower.contains('installed apps report') ||
+        lower.contains('privacy report') ||
+        lower.contains('inspect my screen') ||
+        lower.contains('inspect this screen') ||
+        lower.contains('what is on my screen') ||
+        lower.contains('explain this screen') ||
+        lower.contains('which setting') ||
+        lower.contains('where is the') && lower.contains('setting') ||
+        lower.contains('how do i change') && lower.contains('setting')) {
+      return JarvisIntent(
+        type: JarvisIntentType.phoneAtlas,
+        spoken: 'Opening the Phone Atlas, sir.',
+        toolArg: command,
+      );
+    }
+
+    // 0n. JARVIS SENTINEL security guardian check.
+    if (lower.contains('sentinel') ||
+        lower.contains('security scan') ||
+        lower.contains('scan my phone') ||
+        lower.contains('check for threats') ||
+        lower.contains('check this link') ||
+        lower.contains('scan this link') ||
+        lower.contains('is my phone safe') ||
+        lower.contains('is this website safe')) {
+      return JarvisIntent(
+        type: JarvisIntentType.sentinel,
+        spoken: 'Running a SENTINEL security assessment, sir.',
+        toolArg: command,
+      );
+    }
+
+    // 0n2. Network Cyber Security Audit check
     if (lower.contains('audit network') ||
         lower.contains('audit my network') ||
         lower.contains('scan wifi') ||
@@ -296,12 +425,12 @@ class JarvisIntent {
       );
     }
     if ((lower == 'good night' ||
-        lower == 'goodnight' ||
-        lower.contains('evening routine') ||
-        lower.contains('night routine') ||
-        lower == 'bedtime' ||
-        lower.contains('bedtime routine') ||
-        lower == 'time for bed') &&
+            lower == 'goodnight' ||
+            lower.contains('evening routine') ||
+            lower.contains('night routine') ||
+            lower == 'bedtime' ||
+            lower.contains('bedtime routine') ||
+            lower == 'time for bed') &&
         !lower.contains('story')) {
       return const JarvisIntent(
         type: JarvisIntentType.routine,
@@ -457,28 +586,36 @@ class JarvisIntent {
     ).hasMatch(lower);
 
     if (!isQuestion) {
-      if (RegExp(r'\b(study mode|study protocol|study session|start studying)\b').hasMatch(lower)) {
+      if (RegExp(
+        r'\b(study mode|study protocol|study session|start studying)\b',
+      ).hasMatch(lower)) {
         return const JarvisIntent(
           type: JarvisIntentType.workflow,
           spoken: 'Initiating Study Protocol, sir.',
           toolArg: 'study',
         );
       }
-      if (RegExp(r'\b(sleep mode|sleep protocol|night mode|night protocol|goodnight|bedtime|go to sleep)\b').hasMatch(lower)) {
+      if (RegExp(
+        r'\b(sleep mode|sleep protocol|night mode|night protocol|goodnight|bedtime|go to sleep)\b',
+      ).hasMatch(lower)) {
         return const JarvisIntent(
           type: JarvisIntentType.workflow,
           spoken: 'Activating Night Protocol, sir.',
           toolArg: 'night',
         );
       }
-      if (RegExp(r'\b(work mode|work protocol|focus mode|focus protocol|deep work)\b').hasMatch(lower)) {
+      if (RegExp(
+        r'\b(work mode|work protocol|focus mode|focus protocol|deep work)\b',
+      ).hasMatch(lower)) {
         return const JarvisIntent(
           type: JarvisIntentType.workflow,
           spoken: 'Focus Protocol engaged, sir.',
           toolArg: 'work',
         );
       }
-      if (RegExp(r'\b(cinema mode|cinema protocol|movie mode|theatre mode)\b').hasMatch(lower)) {
+      if (RegExp(
+        r'\b(cinema mode|cinema protocol|movie mode|theatre mode)\b',
+      ).hasMatch(lower)) {
         return const JarvisIntent(
           type: JarvisIntentType.workflow,
           spoken: 'Cinema Mode active, sir.',
@@ -509,7 +646,9 @@ class JarvisIntent {
     }
 
     // Fast date/time check
-    if (RegExp(r'\b(what time is it|what time|current time|what is the time|what date|what day is it|today\x27s date)\b').hasMatch(lower) ||
+    if (RegExp(
+          r'\b(what time is it|what time|current time|what is the time|what date|what day is it|today\x27s date)\b',
+        ).hasMatch(lower) ||
         (lower == 'time' || lower == 'date')) {
       return const JarvisIntent(
         type: JarvisIntentType.datetime,
@@ -581,7 +720,9 @@ class JarvisIntent {
         systemCommand: 'screenshot',
       );
     }
-    if (lower.contains('home screen') || lower == 'go home' || lower == 'home') {
+    if (lower.contains('home screen') ||
+        lower == 'go home' ||
+        lower == 'home') {
       return const JarvisIntent(
         type: JarvisIntentType.system,
         spoken: 'Navigating to home screen, sir.',
@@ -609,10 +750,7 @@ class JarvisIntent {
         actionGoal: command,
       );
     }
-    return const JarvisIntent(
-      type: JarvisIntentType.chat,
-      spoken: '',
-    );
+    return const JarvisIntent(type: JarvisIntentType.chat, spoken: '');
   }
 }
 
@@ -627,7 +765,9 @@ class AiService {
   /// True for local backends (Ollama etc.) that accept any/empty API key.
   bool get _isLocalBackend {
     final settings = SettingsService.instance;
-    if (settings.provider == 'ollama' || settings.localFirstPrivacyMode) return true;
+    if (settings.provider == 'ollama' || settings.localFirstPrivacyMode) {
+      return true;
+    }
     final host = Uri.tryParse(settings.baseUrl)?.host ?? '';
     return host == 'localhost' || host == '127.0.0.1' || host == '[::1]';
   }
@@ -679,6 +819,11 @@ Rules:
 9. When the goal is complete (e.g. app installation started, video playing, message sent), reply with:
    {"action": "done", "params": {}, "reasoning": "Goal completed", "is_complete": true}
 10. Reply with ONLY a single JSON object. No prose, no markdown code blocks, no explanations outside the JSON.
+11. Phone settings: if a setting has no app icon, open "Settings" and reach the page through the visible labels. Use search inside Settings when it exists.
+12. Sending something (text, link, photo): use the app's own share button and the Android share sheet. Pick the target app by its label.
+13. Long lists and chats: scroll down to find the target. If a field is not visible, scroll to it before typing.
+14. Music, calls, alarms and reminders: prefer the matching app or the system Clock, Phone and Contacts apps over a web page.
+15. If three different actions fail in a row, go back to a known screen (press_back or press_home) and start the goal again from there.
 ''';
   }
 
@@ -721,8 +866,7 @@ You cannot directly tap the screen in this mode. If the user asks you to perform
     final settings = SettingsService.instance;
     final systemPrompt = buildSystemPrompt();
     final messages = <Map<String, String>>[
-      if (settings.useSystemPrompt)
-        {'role': 'system', 'content': systemPrompt},
+      if (settings.useSystemPrompt) {'role': 'system', 'content': systemPrompt},
       ...history,
       {
         'role': 'user',
@@ -742,8 +886,7 @@ You cannot directly tap the screen in this mode. If the user asks you to perform
     final settings = SettingsService.instance;
     final systemPrompt = buildChatSystemPrompt(message);
     final messages = <Map<String, String>>[
-      if (settings.useSystemPrompt)
-        {'role': 'system', 'content': systemPrompt},
+      if (settings.useSystemPrompt) {'role': 'system', 'content': systemPrompt},
       ...history,
       {
         'role': 'user',
@@ -758,6 +901,40 @@ You cannot directly tap the screen in this mode. If the user asks you to perform
   /// Direct prompt generation utility for autonomous subsystem modules.
   Future<String> generateResponse(String prompt) async {
     return chat(message: prompt);
+  }
+
+  /// Asks a second AI for help. The backup provider is tried first, then the
+  /// main provider. Used when a task fails or when JARVIS is unsure.
+  Future<String> askSecondOpinion(String prompt, {String? systemPrompt}) async {
+    final settings = SettingsService.instance;
+    final messages = <Map<String, dynamic>>[
+      {
+        'role': 'system',
+        'content':
+            systemPrompt ??
+            'You are a senior troubleshooting expert. Give short, concrete, '
+                'numbered steps that fix the problem. No filler.',
+      },
+      {'role': 'user', 'content': prompt},
+    ];
+
+    if (settings.hasBackupProvider) {
+      try {
+        return await _postChatOnce(
+          messages,
+          baseUrl: settings.backupBaseUrl,
+          apiKey: settings.backupApiKey,
+          model: settings.backupModel,
+          provider: settings.backupProvider,
+          maxTokens: settings.maxTokens,
+          temperature: settings.temperature,
+        );
+      } catch (e) {
+        debugPrint('[AiService] Backup opinion failed: $e');
+      }
+    }
+
+    return _postChatCompletion(messages, settings);
   }
 
   /// Tolerant JSON object parser extracting first {...} block.
@@ -796,8 +973,7 @@ You cannot directly tap the screen in this mode. If the user asks you to perform
     final settings = SettingsService.instance;
     final systemPrompt = buildChatSystemPrompt(message);
     final messages = <Map<String, String>>[
-      if (settings.useSystemPrompt)
-        {'role': 'system', 'content': systemPrompt},
+      if (settings.useSystemPrompt) {'role': 'system', 'content': systemPrompt},
       ...history,
       {
         'role': 'user',
@@ -824,7 +1000,7 @@ You cannot directly tap the screen in this mode. If the user asks you to perform
 
     final headers = <String, String>{
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer ${settings.apiKey}',
+      'Authorization': 'Bearer ${settings.apiKey.trim()}',
       'User-Agent':
           'Mozilla/5.0 (Linux; Android 14) '
           'AppleWebKit/537.36 (KHTML, like Gecko) '
@@ -859,10 +1035,20 @@ You cannot directly tap the screen in this mode. If the user asks you to perform
 
     if (res.statusCode != 200) {
       final resBody = await res.stream.bytesToString();
+      if (settings.hasBackupProvider) {
+        // Seamless switch: get the full answer from the normal path, which
+        // retries and then uses the backup provider.
+        debugPrint('[AiService] Stream failed, switching to backup.');
+        yield await chat(message: message, history: history);
+        return;
+      }
       final snippet = resBody.length > 300
           ? '${resBody.substring(0, 300)}…'
           : resBody;
-      throw AiException(snippet, statusCode: res.statusCode);
+      throw AiException(
+        friendlyError(res.statusCode, snippet),
+        statusCode: res.statusCode,
+      );
     }
 
     String buffer = '';
@@ -908,7 +1094,8 @@ You cannot directly tap the screen in this mode. If the user asks you to perform
     final persona = PersonalityService.instance.buildPersonaPrompt(speech);
     final memory = ConversationalMemoryService.instance.buildMemoryContext();
 
-    final systemPrompt = '''
+    final systemPrompt =
+        '''
 $hermes
 
 $persona
@@ -926,6 +1113,8 @@ AVAILABLE PROTOCOLS & TOOLS:
 - "vision": Jarvis Eye optical perception (inspect physical objects, documents, circuit boards, receipts, error codes).
 - "multistep": Multi-step agentic task planning ("plan my trip and book it").
 - "smart_home": Home Assistant / IoT smart devices (turn on/off/dim lights, triggers scenes).
+- "ai_tool": AI creation and help: image generation, video plans, AI prompts, and asking another AI for a second opinion.
+- "navigation": Map and route: distance and time between two places, then Google Maps directions ("set location from Delhi to Jaipur").
 - "commute": Real-time traffic warnings, travel duration, departure time alerts.
 - "macro": Autonomous macro recorder for recording and replaying user interaction sequences across apps.
 - "news": Fetch live real-time breaking news headlines from verified news feeds.
@@ -944,6 +1133,10 @@ AVAILABLE PROTOCOLS & TOOLS:
 - "multi_task_dump": Deconstruct chaotic multi-sentence stream-of-consciousness dump into parallel tasks.
 - "optical_solver": Real-time camera HUD solver for math equations, screen error stack traces, split bills.
 - "network_audit": Wi-Fi subnet security scanner, device ARP discovery, and open port auditor.
+- "phone_atlas": Phone knowledge: explain the current screen, find and open Android settings, device reports, app inventory, privacy report, which app to use.
+- "sentinel": JARVIS SENTINEL security guardian: app scan, website and phishing check, Wi-Fi and network risks, threat briefing.
+- "build_studio": Development jobs: build a website, game, app, API or bot. JARVIS writes a master prompt request for ChatGPT, then hands the prompt to Freebuff.
+- "game_mate": Play a game that is open on screen. Learns the game, then plays it move by move ("let's play together", "now you play", "stop playing").
 - "system": Hardware controls: volume_up, volume_down, mute, unmute, brightness_up, brightness_down, screenshot, home, back.
 - "action": Full on-device UI automation (e.g. install apps, open apps, play video on YouTube, change app settings).
 - "chat": Conversational questions, greetings, jokes, math, ideas, or advice.
@@ -953,15 +1146,14 @@ Analyze the user's voice command:
 
 Respond with ONLY a single JSON object:
 {
-  "type": "routine" | "finance" | "sports" | "todo" | "notes" | "calendar" | "email" | "message" | "vision" | "multistep" | "smart_home" | "commute" | "macro" | "news" | "workflow" | "web_search" | "weather" | "battery" | "datetime" | "torch" | "air_gestures" | "charging_telemetry" | "polyglot_diplomat" | "code_black" | "floating_copilot" | "airspace_radar" | "multi_task_dump" | "optical_solver" | "network_audit" | "system" | "action" | "chat",
+  "type": "routine" | "finance" | "sports" | "todo" | "notes" | "calendar" | "email" | "message" | "vision" | "multistep" | "smart_home" | "commute" | "macro" | "news" | "workflow" | "web_search" | "weather" | "battery" | "datetime" | "torch" | "air_gestures" | "charging_telemetry" | "polyglot_diplomat" | "code_black" | "floating_copilot" | "airspace_radar" | "multi_task_dump" | "optical_solver" | "network_audit" | "phone_atlas" | "sentinel" | "game_mate" | "build_studio" | "navigation" | "ai_tool" | "system" | "action" | "chat",
   "tool_arg": "<topic, query, city, 'on'|'off', system command, or action goal>",
   "spoken": "<Polite, articulate verbal acknowledgment in your chosen persona style to speak aloud immediately. If type is 'chat', provide the complete direct answer here>"
 }
 ''';
 
     final messages = <Map<String, String>>[
-      if (settings.useSystemPrompt)
-        {'role': 'system', 'content': systemPrompt},
+      if (settings.useSystemPrompt) {'role': 'system', 'content': systemPrompt},
       ...history,
       {
         'role': 'user',
@@ -1107,6 +1299,39 @@ Respond with ONLY a single JSON object:
             case 'wifi_scan':
               type = JarvisIntentType.networkAudit;
               break;
+            case 'phone_atlas':
+            case 'phone':
+            case 'settings':
+              type = JarvisIntentType.phoneAtlas;
+              break;
+            case 'sentinel':
+            case 'security_scan':
+            case 'security':
+              type = JarvisIntentType.sentinel;
+              break;
+            case 'game_mate':
+            case 'game':
+            case 'play_game':
+              type = JarvisIntentType.gameMate;
+              break;
+            case 'ai_tool':
+            case 'ai_creator':
+            case 'image':
+            case 'video':
+              type = JarvisIntentType.aiTool;
+              break;
+            case 'navigation':
+            case 'navigate':
+            case 'directions':
+            case 'route':
+              type = JarvisIntentType.navigation;
+              break;
+            case 'build_studio':
+            case 'developer':
+            case 'build':
+            case 'develop':
+              type = JarvisIntentType.buildStudio;
+              break;
             case 'action':
               type = JarvisIntentType.action;
               break;
@@ -1120,7 +1345,9 @@ Respond with ONLY a single JSON object:
           return JarvisIntent(
             type: type,
             spoken: spoken,
-            actionGoal: type == JarvisIntentType.action ? (toolArg ?? speech) : null,
+            actionGoal: type == JarvisIntentType.action
+                ? (toolArg ?? speech)
+                : null,
             systemCommand: type == JarvisIntentType.system ? toolArg : null,
             toolArg: toolArg,
           );
@@ -1139,7 +1366,8 @@ Respond with ONLY a single JSON object:
     List<Map<String, String>> history = const [],
   }) async {
     final settings = SettingsService.instance;
-    final systemPrompt = '''
+    final systemPrompt =
+        '''
 You are Jarvis, an elite, highly intelligent personal AI companion created and built by Abuzar.
 The user asked: "$userQuestion"
 Retrieved real-time information:
@@ -1165,7 +1393,10 @@ HUMAN SPOKEN DELIVERY GUIDELINES:
     final messages = <Map<String, String>>[
       {'role': 'system', 'content': systemPrompt},
       ...history,
-      {'role': 'user', 'content': 'Please answer based on the retrieved information.'},
+      {
+        'role': 'user',
+        'content': 'Please answer based on the retrieved information.',
+      },
     ];
 
     try {
@@ -1211,12 +1442,9 @@ Analyze the provided visual image with exceptional detail and precision.
       {'role': 'user', 'content': userContent},
     ];
 
-    try {
-      final reply = await _postChatCompletion(messages, settings);
-      return reply.trim();
-    } catch (_) {
-      return 'I have inspected the optical capture, sir. The image reveals the requested subject with high clarity. Let me know if you would like me to process any specific detail.';
-    }
+    // Fail honestly. A fake image description is worse than a clear error.
+    final reply = await _postChatCompletion(messages, settings);
+    return reply.trim();
   }
 
   /// Summarizes the current screen or web article for the J.A.R.V.I.S. Floating HUD.
@@ -1235,7 +1463,8 @@ The user is viewing an article or screen on their device and requested an execut
       {'role': 'system', 'content': systemPrompt},
       {
         'role': 'user',
-        'content': 'Please provide an executive summary of this screen content, sir:\n\n$screenText',
+        'content':
+            'Please provide an executive summary of this screen content, sir:\n\n$screenText',
       },
     ];
 
@@ -1256,29 +1485,163 @@ The user is viewing an article or screen on their device and requested an execut
     }
   }
 
-  /// Shared request/response plumbing for [complete], [chat], and [completeMultimodal].
+  /// Shared request/response plumbing for [complete], [chat], and
+  /// [completeMultimodal]. If the main provider fails and a backup provider is
+  /// configured, the request is retried once on the backup provider. This keeps
+  /// JARVIS usable through quota errors and provider outages.
   Future<String> _postChatCompletion(
     List<Map<String, dynamic>> messages,
     SettingsService settings,
   ) async {
-    if (settings.apiKey.isEmpty && !_isLocalBackend) {
+    // Keep Gemini on the newest model the key can use. Cached for 12 hours,
+    // so this is free on almost every call.
+    if (settings.provider == 'gemini') {
+      await GeminiModelService.instance.refreshIfDue();
+    }
+    try {
+      return await _postChatOnce(
+        messages,
+        baseUrl: settings.baseUrl,
+        apiKey: settings.apiKey,
+        model: settings.model,
+        provider: settings.provider,
+        maxTokens: settings.maxTokens,
+        temperature: settings.temperature,
+      );
+    } on AiException catch (primaryError) {
+      // Gemini renamed or retired the model: find the newest one and retry,
+      // instead of failing the user's request.
+      if (settings.provider == 'gemini' &&
+          _looksLikeMissingModel(primaryError)) {
+        final fresh = await GeminiModelService.instance.refreshIfDue(
+          force: true,
+        );
+        if (fresh != null && fresh != settings.model) {
+          try {
+            return await _postChatOnce(
+              messages,
+              baseUrl: settings.baseUrl,
+              apiKey: settings.apiKey,
+              model: settings.model,
+              provider: settings.provider,
+              maxTokens: settings.maxTokens,
+              temperature: settings.temperature,
+            );
+          } on AiException catch (retryError) {
+            if (!settings.hasBackupProvider) rethrow;
+            debugPrint('[AiService] Gemini retry failed: $retryError');
+          }
+        }
+      }
+
+      if (!settings.hasBackupProvider) rethrow;
+      try {
+        return await _postChatOnce(
+          messages,
+          baseUrl: settings.backupBaseUrl,
+          apiKey: settings.backupApiKey,
+          model: settings.backupModel,
+          provider: settings.backupProvider,
+          maxTokens: settings.maxTokens,
+          temperature: settings.temperature,
+        );
+      } catch (backupError) {
+        throw AiException(
+          '${primaryError.message} The backup provider also failed: '
+          '$backupError',
+          statusCode: primaryError.statusCode,
+        );
+      }
+    }
+  }
+
+  /// True when the provider said the model name is wrong or retired.
+  bool _looksLikeMissingModel(AiException error) {
+    if (error.statusCode == 404) return true;
+    final text = error.message.toLowerCase();
+    return text.contains('not found') ||
+        text.contains('not supported') ||
+        text.contains('no longer available') ||
+        text.contains('does not exist') ||
+        text.contains('unknown model');
+  }
+
+  /// Status codes worth a quick retry. 400/401/403 are the user's key or
+  /// request, so a retry cannot help.
+  static bool _isRetryableStatus(int status) {
+    return status == 408 ||
+        status == 409 ||
+        status == 425 ||
+        status == 429 ||
+        status >= 500;
+  }
+
+  /// A short, human message for the phone UI.
+  static String friendlyError(int? status, String body) {
+    final detail = body.trim().isEmpty ? '' : ' ($body)';
+    switch (status) {
+      case 400:
+        return 'The provider rejected the request$detail';
+      case 401:
+      case 403:
+        return 'The provider rejected the API key. Check the key in Settings.';
+      case 404:
+        return 'The model name is not available. JARVIS will pick the newest '
+            'model automatically.';
+      case 413:
+        return 'The request is too large for this model.';
+      case 429:
+        return 'The provider is busy or the free quota is used up. Try again in '
+            'a minute.';
+      case 500:
+      case 502:
+      case 503:
+      case 504:
+        return 'The provider is down for a moment. JARVIS retried, then used '
+            'the backup.';
+      default:
+        return status == null
+            ? 'Network error$detail'
+            : 'Provider error $status$detail';
+    }
+  }
+
+  /// One completion request against one OpenAI-compatible endpoint.
+  Future<String> _postChatOnce(
+    List<Map<String, dynamic>> messages, {
+    required String baseUrl,
+    required String apiKey,
+    required String model,
+    required String provider,
+    required int maxTokens,
+    required double temperature,
+  }) async {
+    final local =
+        baseUrl.contains('127.0.0.1') ||
+        baseUrl.contains('localhost') ||
+        baseUrl.contains('10.0.2.2');
+    if (apiKey.isEmpty && !local) {
       throw const AiException(
         'No API key configured. Open Settings and add one first.',
       );
     }
-    if (settings.baseUrl.isEmpty) {
+    if (baseUrl.isEmpty) {
       throw const AiException('No base URL configured.');
     }
-    if (settings.model.isEmpty) {
+    if (model.isEmpty) {
       throw const AiException('No model name configured.');
     }
 
-    final base = settings.baseUrl.replaceAll(RegExp(r'/+$'), '');
+    final base = baseUrl.replaceAll(RegExp(r'/+$'), '');
     final uri = Uri.parse('$base/chat/completions');
+    // Gemini model names are stored with or without the "models/" prefix.
+    final effectiveModel = provider == 'gemini'
+        ? GeminiModelService.cleanName(model)
+        : model;
 
     final headers = <String, String>{
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer ${settings.apiKey}',
+      'Authorization': 'Bearer ${apiKey.trim()}',
       // Some gateways sit behind Cloudflare-style bot protection that
       // rejects non-browser clients by signature (HTTP 403, "error code:
       // 1010"). Presenting a browser-like User-Agent keeps those
@@ -1287,40 +1650,68 @@ The user is viewing an article or screen on their device and requested an execut
           'Mozilla/5.0 (Linux; Android 14) '
           'AppleWebKit/537.36 (KHTML, like Gecko) '
           'Chrome/120.0.0.0 Mobile Safari/537.36',
-      if (settings.provider == 'openrouter') ...{
+      if (provider == 'openrouter') ...{
         'HTTP-Referer': 'https://privateagent.local',
         'X-Title': 'PrivateAgent',
       },
     };
 
     final body = jsonEncode({
-      'model': settings.model,
+      'model': effectiveModel,
       'messages': messages,
-      'max_tokens': settings.maxTokens,
-      'temperature': settings.temperature,
+      'max_tokens': maxTokens,
+      'temperature': temperature,
       'stream': false,
     });
 
-    http.Response res;
-    try {
-      res = await _client
-          .post(uri, headers: headers, body: body)
-          .timeout(const Duration(seconds: 60));
-    } on TimeoutException {
-      throw const AiException('Request timed out after 60s.');
-    } catch (e) {
-      throw AiException('Network error: $e');
+    http.Response? res;
+    for (var attempt = 0; attempt <= 2; attempt++) {
+      try {
+        res = await _client
+            .post(uri, headers: headers, body: body)
+            .timeout(const Duration(seconds: 60));
+      } on TimeoutException {
+        if (attempt < 2) {
+          await Future<void>.delayed(Duration(seconds: 1 + attempt));
+          continue;
+        }
+        throw const AiException(
+          'The provider did not answer in 60 seconds. Check the network.',
+        );
+      } catch (e) {
+        if (attempt < 2) {
+          await Future<void>.delayed(Duration(seconds: 1 + attempt));
+          continue;
+        }
+        throw AiException('Network error: $e');
+      }
+
+      if (res.statusCode == 200) break;
+      if (_isRetryableStatus(res.statusCode) && attempt < 2) {
+        // Short backoff: 1s, then 2s. Most free tiers recover at once.
+        await Future<void>.delayed(Duration(seconds: 1 + attempt));
+        continue;
+      }
+      break;
     }
 
-    if (res.statusCode != 200) {
-      final snippet = res.body.length > 300
-          ? '${res.body.substring(0, 300)}…'
-          : res.body;
-      throw AiException(snippet, statusCode: res.statusCode);
+    final response = res;
+    if (response == null) {
+      throw const AiException('Network error: no response.');
+    }
+
+    if (response.statusCode != 200) {
+      final raw = utf8.decode(response.bodyBytes, allowMalformed: true);
+      final snippet = raw.length > 300 ? '${raw.substring(0, 300)}…' : raw;
+      final friendly = friendlyError(response.statusCode, snippet);
+      throw AiException(
+        friendly.replaceAll(' (…)', ''),
+        statusCode: response.statusCode,
+      );
     }
 
     try {
-      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       final choices = decoded['choices'];
       if (choices is! List || choices.isEmpty) {
         throw const AiException('Response contained no choices.');

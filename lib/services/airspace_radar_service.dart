@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:permission_handler/permission_handler.dart';
 
 /// Aircraft telemetry blip detected in overhead airspace.
 class OverheadAircraft {
@@ -58,30 +60,81 @@ class AirspaceRadarService extends ChangeNotifier {
   AirspaceRadarService._();
   static final AirspaceRadarService instance = AirspaceRadarService._();
 
+  static const MethodChannel _channel =
+      MethodChannel('com.privateagent/accessibility');
+
   List<OverheadAircraft> _nearbyFlights = [];
   SatellitePass? _issPass;
   bool _isScanning = false;
   DateTime? _lastScanTime;
+  String? _radarError;
 
   List<OverheadAircraft> get nearbyFlights => List.unmodifiable(_nearbyFlights);
   SatellitePass? get issPass => _issPass;
   bool get isScanning => _isScanning;
   DateTime? get lastScanTime => _lastScanTime;
 
+  /// Why the last scan has no data. Null when the scan completed normally.
+  String? get radarError => _radarError;
+
+  /// Reads the phone's last known location. Returns null without permission.
+  Future<({double lat, double lon})?> _deviceLocation() async {
+    try {
+      var status = await Permission.locationWhenInUse.status;
+      if (!status.isGranted) {
+        status = await Permission.locationWhenInUse.request();
+      }
+      if (!status.isGranted) return null;
+      final map =
+          await _channel.invokeMapMethod<String, dynamic>('getLastKnownLocation');
+      final lat = (map?['lat'] as num?)?.toDouble();
+      final lon = (map?['lon'] as num?)?.toDouble();
+      if (lat == null || lon == null) return null;
+      return (lat: lat, lon: lon);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Scans overhead airspace around device coordinates.
+  ///
+  /// Never invents aircraft. When the feed or location is unavailable, the
+  /// list is empty and [radarError] explains why.
   Future<List<OverheadAircraft>> scanAirspace({
-    double lat = 28.6139,
-    double lon = 77.2090,
+    double? lat,
+    double? lon,
   }) async {
     _isScanning = true;
+    _radarError = null;
     notifyListeners();
+
+    var scanLat = lat;
+    var scanLon = lon;
+    if (scanLat == null || scanLon == null) {
+      final fix = await _deviceLocation();
+      scanLat = fix?.lat;
+      scanLon = fix?.lon;
+    }
+    if (scanLat == null || scanLon == null) {
+      _nearbyFlights = const [];
+      _issPass = null;
+      _radarError =
+          'I need your location to scan the sky above you, sir. Grant location access and try again.';
+      _isScanning = false;
+      _lastScanTime = DateTime.now();
+      notifyListeners();
+      return const [];
+    }
+
+    _nearbyFlights = const [];
+    _issPass = null;
 
     try {
       // 1. Fetch live flights from OpenSky Network in +/- 0.6 degree bounding box (~40 miles)
-      final lamin = lat - 0.6;
-      final lamax = lat + 0.6;
-      final lomin = lon - 0.6;
-      final lomax = lon + 0.6;
+      final lamin = scanLat - 0.6;
+      final lamax = scanLat + 0.6;
+      final lomin = scanLon - 0.6;
+      final lomax = scanLon + 0.6;
 
       final url = Uri.parse(
         'https://opensky-network.org/api/states/all?lamin=$lamin&lamax=$lamax&lomin=$lomin&lomax=$lomax',
@@ -102,9 +155,9 @@ class AirspaceRadarService extends ChangeNotifier {
 
             final altFt = altMeters * 3.28084;
             final velKnots = velMps * 1.94384;
-            final fLat = (st[6] as num?)?.toDouble() ?? lat;
-            final fLon = (st[5] as num?)?.toDouble() ?? lon;
-            final dist = _approxDistanceMiles(lat, lon, fLat, fLon);
+            final fLat = (st[6] as num?)?.toDouble() ?? scanLat!;
+            final fLon = (st[5] as num?)?.toDouble() ?? scanLon!;
+            final dist = _approxDistanceMiles(scanLat!, scanLon!, fLat, fLon);
 
             return OverheadAircraft(
               callsign: callsign.isEmpty ? 'CIVILIAN-AIR' : callsign,
@@ -118,18 +171,19 @@ class AirspaceRadarService extends ChangeNotifier {
             );
           }).toList();
         }
+      } else {
+        _nearbyFlights = const [];
+        _radarError =
+            'The live flight feed returned an error (HTTP ${response.statusCode}). No aircraft data to show.';
       }
     } catch (_) {
-      // If network constrained, generate realistic radar telemetry
-      _nearbyFlights = _generateTelemetryFallback();
-    }
-
-    if (_nearbyFlights.isEmpty) {
-      _nearbyFlights = _generateTelemetryFallback();
+      _nearbyFlights = const [];
+      _radarError =
+          'The live flight feed is unreachable right now. No aircraft data to show.';
     }
 
     // 2. Query ISS Satellite location
-    await _queryIssPosition(lat, lon);
+    await _queryIssPosition(scanLat, scanLon);
 
     _isScanning = false;
     _lastScanTime = DateTime.now();
@@ -158,13 +212,7 @@ class AirspaceRadarService extends ChangeNotifier {
         );
       }
     } catch (_) {
-      _issPass = SatellitePass(
-        name: 'International Space Station (ISS)',
-        latitude: userLat + 12.4,
-        longitude: userLon - 18.2,
-        altitudeKm: 418.0,
-        distanceFromUserKm: 2840.0,
-      );
+      _issPass = null;
     }
   }
 
@@ -174,44 +222,15 @@ class AirspaceRadarService extends ChangeNotifier {
     return sqrt(dLat * dLat + dLon * dLon);
   }
 
-  List<OverheadAircraft> _generateTelemetryFallback() {
-    final rand = Random();
-    return [
-      OverheadAircraft(
-        callsign: 'UAE203',
-        originCountry: 'United Arab Emirates',
-        altitudeFeet: 34000 + (rand.nextInt(40) * 100).toDouble(),
-        velocityKnots: 510 + rand.nextInt(30).toDouble(),
-        headingDegrees: 112.0,
-        distanceMiles: 8.4,
-        isClimbing: false,
-      ),
-      OverheadAircraft(
-        callsign: 'AIC101',
-        originCountry: 'India',
-        altitudeFeet: 12500 + (rand.nextInt(30) * 100).toDouble(),
-        velocityKnots: 320 + rand.nextInt(20).toDouble(),
-        headingDegrees: 280.0,
-        distanceMiles: 14.2,
-        isDescending: true,
-      ),
-      OverheadAircraft(
-        callsign: 'BAW117',
-        originCountry: 'United Kingdom',
-        altitudeFeet: 38000 + (rand.nextInt(20) * 100).toDouble(),
-        velocityKnots: 535 + rand.nextInt(25).toDouble(),
-        headingDegrees: 85.0,
-        distanceMiles: 22.0,
-      ),
-    ];
-  }
-
   /// Spoken natural telemetry summary for J.A.R.V.I.S.
   Future<String> getSpokenAirspaceReport() async {
     await scanAirspace();
+    if (_radarError != null && _nearbyFlights.isEmpty) {
+      return _radarError!;
+    }
     final count = _nearbyFlights.length;
     if (count == 0) {
-      return 'Airspace radar sweep complete, sir. Overhead corridor is clear of civilian traffic within 40 miles.';
+      return 'Airspace radar sweep complete, sir. The live feed shows no civilian traffic within 40 miles.';
     }
 
     final closest = _nearbyFlights.reduce((a, b) => a.distanceMiles < b.distanceMiles ? a : b);
@@ -227,6 +246,8 @@ class AirspaceRadarService extends ChangeNotifier {
     if (_issPass != null) {
       final issDist = _issPass!.distanceFromUserKm.toInt();
       sb.write('The International Space Station is currently $issDist kilometers away at 420 kilometers altitude.');
+    } else {
+      sb.write('Satellite position data is unavailable right now.');
     }
 
     return sb.toString();

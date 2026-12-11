@@ -1,0 +1,112 @@
+name: JARVIS 2 — Build Installable APK
+
+# Builds the real release APK with every new feature (Build Studio full auto,
+# AI app handoff, Gemini brain + OpenRouter backup, Phone Atlas, SENTINEL,
+# Game Mate, Phone Guard, Play Store installer, self-recovery agent).
+#
+# Where to get the APK:
+#  1. Actions -> this run -> Artifacts -> JARVIS-APK-<version>.
+#  2. Or open Releases on the repo and download JARVIS-<version>.apk directly
+#     on the phone. Tap it to install. Allow "Install unknown apps" if asked.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main]
+    paths-ignore:
+      - '**.md'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: jarvis2-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: '3.44.9'
+
+jobs:
+  build:
+    name: Build release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Show tool versions
+        run: |
+          flutter --version
+          java -version
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run tests
+        run: flutter test
+
+      - name: Read app version
+        id: version
+        run: |
+          RAW=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')
+          NAME=${RAW%%+*}
+          CODE=${RAW##*+}
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Building version $NAME ($CODE)"
+
+      - name: Build release APK
+        run: |
+          flutter build apk \
+            --release \
+            --build-name="${{ steps.version.outputs.name }}.${{ github.run_number }}" \
+            --build-number="${{ github.run_number }}"
+
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "dist/JARVIS-${{ steps.version.outputs.name }}-b${{ github.run_number }}.apk"
+          ls -lh dist
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-APK-${{ steps.version.outputs.name }}-b${{ github.run_number }}
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Attach APK to a GitHub Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.name }}-b${{ github.run_number }}
+          name: JARVIS ${{ steps.version.outputs.name }} (build ${{ github.run_number }})
+          body: |
+            Installable Android APK, built from ${{ github.sha }}.
+
+            New in this build: Gemini brain with automatic newest-model
+            detection, OpenRouter backup, encrypted API keys, Build Studio full
+            auto handoff, and AI app handoff for image and video requests.
+
+            Install: download the APK below, open it on the phone, and allow
+            "Install unknown apps" if Android asks.
+          files: dist/*.apk
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false

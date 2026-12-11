@@ -7,8 +7,11 @@ import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'app.dart';
 import 'overlay/overlay_app.dart';
 import 'services/calendar_reminder_service.dart';
+import 'services/gemini_model_service.dart';
 import 'services/hermes_evolution_service.dart';
 import 'services/jarvis_service.dart';
+import 'services/phone_atlas_service.dart';
+import 'services/sentinel_service.dart';
 import 'services/native_bridge_service.dart';
 import 'services/screen_automation_service.dart';
 import 'services/sentry_service.dart';
@@ -24,12 +27,21 @@ Future<void> main() async {
   final settings = SettingsService.instance;
   await settings.init();
 
+  // Find the newest Gemini model for the saved key. Runs in the background so
+  // a slow network never delays the app start.
+  unawaited(GeminiModelService.instance.refreshIfDue());
+
   final executor = TaskExecutor.instance;
   await executor.init();
 
   await HermesEvolutionService.instance.init();
   await CalendarReminderService.instance.init();
   await TodoService.instance.init();
+  await PhoneAtlasService.instance.init();
+  await SentinelService.instance.init();
+  if (settings.sentinelAutoScan) {
+    unawaited(SentinelService.instance.runFullScan(alert: false));
+  }
 
   if (settings.jarvisAlwaysOn) {
     JarvisService.instance.ensureAlwaysOnRunning();
@@ -51,15 +63,17 @@ void _wireTelegram(TaskExecutor executor, SettingsService settings) {
       final running = executor.isBusy
           ? 'Running "${executor.currentGoal}" (step ${executor.step})'
           : 'Idle';
-      final serviceOn =
-          await ScreenAutomationService.instance.isServiceEnabled();
-      await telegram.sendMessage(chatId,
-          '📱 $running\nAccessibility service: ${serviceOn ? 'ON ✅' : 'OFF ❌'}');
+      final serviceOn = await ScreenAutomationService.instance
+          .isServiceEnabled();
+      await telegram.sendMessage(
+        chatId,
+        '📱 $running\nAccessibility service: ${serviceOn ? 'ON ✅' : 'OFF ❌'}',
+      );
       return;
     }
     if (lower == '/screenshot') {
-      final shot =
-          await ScreenAutomationService.instance.takeScreenshotBase64();
+      final shot = await ScreenAutomationService.instance
+          .takeScreenshotBase64();
       if (shot == null) {
         await telegram.sendMessage(chatId, '⚠️ Screenshot failed.');
       } else {
@@ -78,7 +92,9 @@ void _wireTelegram(TaskExecutor executor, SettingsService settings) {
     }
     if (executor.isBusy) {
       await telegram.sendMessage(
-          chatId, '⏳ Busy with another task. Send /cancel to stop it.');
+        chatId,
+        '⏳ Busy with another task. Send /cancel to stop it.',
+      );
       return;
     }
     await telegram.sendMessage(chatId, '🚀 Starting task: $text');
@@ -90,8 +106,11 @@ void _wireTelegram(TaskExecutor executor, SettingsService settings) {
     await telegram.sendMessage(chatId, telegram.formatTaskResult(entry));
     final shot = await ScreenAutomationService.instance.takeScreenshotBase64();
     if (shot != null) {
-      await telegram.sendScreenshot(chatId, shot,
-          caption: 'Final screen state');
+      await telegram.sendScreenshot(
+        chatId,
+        shot,
+        caption: 'Final screen state',
+      );
     }
   };
 
@@ -130,7 +149,11 @@ void _wireOverlayCommands(TaskExecutor executor) {
         executor.cancel();
         break;
       case 'summarize_screen':
-        unawaited(JarvisService.instance.processCommand('summarize this screen article'));
+        unawaited(
+          JarvisService.instance.processCommand(
+            'summarize this screen article',
+          ),
+        );
         break;
       case 'jarvis_command':
         final goal = decoded['goal']?.toString().trim() ?? '';

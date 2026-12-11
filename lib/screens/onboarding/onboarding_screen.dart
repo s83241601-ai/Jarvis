@@ -25,7 +25,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
 
   int _page = 0;
   bool _serviceEnabled = false;
-  String _provider = 'deepseek';
+  String _provider = 'gemini';
 
   @override
   void initState() {
@@ -91,8 +91,9 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                         decoration: BoxDecoration(
                           color: i <= _page
                               ? theme.colorScheme.primary
-                              : theme.colorScheme.outline
-                                  .withValues(alpha: 0.4),
+                              : theme.colorScheme.outline.withValues(
+                                  alpha: 0.4,
+                                ),
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
@@ -139,11 +140,14 @@ class _OnboardingScreenState extends State<OnboardingScreen>
       ),
     );
   }
-  Widget _pageShell(ThemeData theme,
-      {required IconData icon,
-      required String title,
-      required String subtitle,
-      required List<Widget> children}) {
+
+  Widget _pageShell(
+    ThemeData theme, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required List<Widget> children,
+  }) {
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(24, 32, 24, 12),
       child: Column(
@@ -159,13 +163,21 @@ class _OnboardingScreenState extends State<OnboardingScreen>
             child: Icon(icon, size: 32, color: theme.colorScheme.primary),
           ),
           const SizedBox(height: 20),
-          Text(title,
-              style: theme.textTheme.headlineSmall
-                  ?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.5)),
+          Text(
+            title,
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.5,
+            ),
+          ),
           const SizedBox(height: 8),
-          Text(subtitle,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant, height: 1.5)),
+          Text(
+            subtitle,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              height: 1.5,
+            ),
+          ),
           const SizedBox(height: 24),
           ...children,
         ],
@@ -178,7 +190,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
       theme,
       icon: Icons.shield_outlined,
       title: 'Meet J.A.R.V.I.S.',
-      subtitle: 'Your next-generation Stark autonomous AI companion & phone co-pilot. '
+      subtitle:
+          'Your next-generation Stark autonomous AI companion & phone co-pilot. '
           'Voice-first intelligence, mid-air air gestures, live charging telemetry, '
           'and autonomous device automation.',
       children: [
@@ -217,7 +230,11 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   }
 
   Widget _featureRow(
-      ThemeData theme, IconData icon, String title, String body) {
+    ThemeData theme,
+    IconData icon,
+    String title,
+    String body,
+  ) {
     final isDark = theme.brightness == Brightness.dark;
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -276,7 +293,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
       theme,
       icon: Icons.accessibility_new_outlined,
       title: 'Enable screen control',
-      subtitle: 'PrivateAgent works through an Android accessibility service. '
+      subtitle:
+          'PrivateAgent works through an Android accessibility service. '
           'This is what lets it read the screen and tap buttons for you.',
       children: [
         Card(
@@ -288,8 +306,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                   _serviceEnabled
                       ? Icons.check_circle
                       : Icons.radio_button_unchecked,
-                  color:
-                      _serviceEnabled ? AppTheme.success : AppTheme.danger,
+                  color: _serviceEnabled ? AppTheme.success : AppTheme.danger,
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -297,8 +314,9 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                     _serviceEnabled
                         ? 'PrivateAgent Screen Control is enabled'
                         : 'PrivateAgent Screen Control is OFF',
-                    style: theme.textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w600),
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
                 IconButton(
@@ -328,17 +346,21 @@ class _OnboardingScreenState extends State<OnboardingScreen>
           '"Allow restricted settings" first, then enable "PrivateAgent '
           'Screen Control" under Accessibility → Downloaded apps.',
           style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant, height: 1.5),
+            color: theme.colorScheme.onSurfaceVariant,
+            height: 1.5,
+          ),
         ),
       ],
     );
   }
+
   Widget _aiPage(ThemeData theme) {
     return _pageShell(
       theme,
       icon: Icons.key_outlined,
       title: 'Connect an AI brain',
-      subtitle: 'Pick an OpenAI-compatible provider and paste your API key. '
+      subtitle:
+          'Pick an OpenAI-compatible provider and paste your API key. '
           'You can change this any time in Settings.',
       children: [
         Wrap(
@@ -365,7 +387,9 @@ class _OnboardingScreenState extends State<OnboardingScreen>
               'Start it with OLLAMA_HOST=0.0.0.0 ollama serve, then use '
               'adb reverse tcp:11434 tcp:11434 so the phone can reach it.',
               style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant, height: 1.5),
+                color: theme.colorScheme.onSurfaceVariant,
+                height: 1.5,
+              ),
             ),
           ),
         TextField(
@@ -383,7 +407,9 @@ class _OnboardingScreenState extends State<OnboardingScreen>
           'The key is stored only on this device. The model can be changed '
           'later (default: ${_settings.model}).',
           style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant, height: 1.5),
+            color: theme.colorScheme.onSurfaceVariant,
+            height: 1.5,
+          ),
         ),
       ],
     );
@@ -394,7 +420,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
       theme,
       icon: Icons.verified_user_outlined,
       title: 'Optional permissions',
-      subtitle: 'These unlock voice commands, the floating bubble, '
+      subtitle:
+          'These unlock voice commands, the floating bubble, '
           'notifications and contact search. Skip anything you don\'t need.',
       children: [
         _permissionTile(
@@ -403,8 +430,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
           title: 'Microphone',
           subtitle: 'Speak tasks instead of typing them',
           onTap: () async {
-          await Permission.microphone.request();
-        },
+            await Permission.microphone.request();
+          },
         ),
         _permissionTile(
           theme,
@@ -437,17 +464,21 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     );
   }
 
-  Widget _permissionTile(ThemeData theme,
-      {required IconData icon,
-      required String title,
-      required String subtitle,
-      required Future<void> Function() onTap}) {
+  Widget _permissionTile(
+    ThemeData theme, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required Future<void> Function() onTap,
+  }) {
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: ListTile(
         leading: Icon(icon, color: theme.colorScheme.primary),
-        title: Text(title,
-            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+        title: Text(
+          title,
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+        ),
         subtitle: Text(subtitle, style: const TextStyle(fontSize: 12)),
         trailing: const Icon(Icons.chevron_right),
         onTap: () async {

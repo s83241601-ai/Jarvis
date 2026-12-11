@@ -23,6 +23,10 @@ class CommuteStatus {
   final String spokenSummary;
   final bool isUrgent;
 
+  /// True when the route came from the live routing service. False means the
+  /// numbers are a rough fallback and must not be presented as live traffic.
+  final bool isLive;
+
   const CommuteStatus({
     required this.origin,
     required this.destination,
@@ -33,6 +37,7 @@ class CommuteStatus {
     this.recommendedDepartureTime,
     required this.spokenSummary,
     this.isUrgent = false,
+    this.isLive = false,
   });
 
   String get severityLabel {
@@ -87,8 +92,9 @@ class CommuteTrafficService extends ChangeNotifier {
       final startCoords = await _geocode(start);
       final endCoords = await _geocode(end);
 
-      int durationSec = 1200; // 20 minutes default
-      double distanceMeters = 10000; // 10 km default
+      int durationSec = 1200; // 20 minutes estimate
+      double distanceMeters = 10000; // 10 km estimate
+      var routeResolved = false;
 
       if (startCoords != null && endCoords != null) {
         final osrmUri = Uri.parse(
@@ -101,7 +107,9 @@ class CommuteTrafficService extends ChangeNotifier {
           final routes = data['routes'] as List?;
           if (routes != null && routes.isNotEmpty) {
             durationSec = ((routes[0]['duration'] as num?)?.toInt() ?? 1200);
-            distanceMeters = ((routes[0]['distance'] as num?)?.toDouble() ?? 10000);
+            distanceMeters =
+                ((routes[0]['distance'] as num?)?.toDouble() ?? 10000);
+            routeResolved = true;
           }
         }
       }
@@ -144,12 +152,18 @@ class CommuteTrafficService extends ChangeNotifier {
         final meetStr = timeFmt.format(targetArrivalTime);
         final title = meetingTitle ?? 'your appointment';
 
-        spoken = 'Sir, your scheduled event "$title" is at $meetStr. Travel time to $end is estimated at $adjustedMinutes minutes with ${severity.name} traffic conditions. I advise departing by $depStr.';
+        final source = routeResolved
+            ? 'a typical ${severity.name} time-of-day traffic estimate'
+            : 'a rough estimate, because live traffic data is unavailable';
+        spoken =
+            'Sir, your scheduled event "$title" is at $meetStr. Travel time to $end is about $adjustedMinutes minutes, based on $source. I advise departing by $depStr.';
         if (isUrgent) {
           spoken += ' That gives you approximately ${departureTime.difference(now).inMinutes.clamp(1, 15)} minutes before departure.';
         }
       } else {
-        spoken = 'The commute from $start to $end is approximately $distKm kilometers, taking about $adjustedMinutes minutes with ${severity.name} traffic, sir.';
+        spoken = routeResolved
+            ? 'The commute from $start to $end is approximately $distKm kilometers, taking about $adjustedMinutes minutes with a typical ${severity.name} time-of-day traffic estimate, sir.'
+            : 'Live traffic data is unavailable, sir. A rough estimate for $start to $end is $distKm kilometers and about $adjustedMinutes minutes.';
       }
 
       final status = CommuteStatus(
@@ -162,6 +176,7 @@ class CommuteTrafficService extends ChangeNotifier {
         recommendedDepartureTime: departureTime,
         spokenSummary: spoken,
         isUrgent: isUrgent,
+        isLive: routeResolved,
       );
 
       _lastStatus = status;
@@ -171,14 +186,31 @@ class CommuteTrafficService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[CommuteTrafficService] Commute check error: $e');
       _isChecking = false;
-      // Graceful offline fallback
+      // Offline fallback. The numbers are estimates, and the reply says so.
+      const fallbackMinutes = 24;
+      DateTime? departureTime;
+      var isUrgent = false;
+      if (targetArrivalTime != null) {
+        departureTime = targetArrivalTime
+            .subtract(const Duration(minutes: fallbackMinutes + 10));
+        isUrgent = departureTime.difference(DateTime.now()).inMinutes <= 15;
+      }
+      final title = meetingTitle ?? 'your appointment';
+      final source = targetArrivalTime != null
+          ? 'Live traffic data is unavailable, sir. A rough estimate for "$title" at ${DateFormat('h:mm a').format(targetArrivalTime)} is $fallbackMinutes minutes.'
+          : 'Live traffic data is unavailable, sir. A rough estimate for the trip to $end is $fallbackMinutes minutes.';
       final status = CommuteStatus(
         origin: start,
         destination: end,
-        durationMinutes: 24,
+        durationMinutes: fallbackMinutes,
         distanceKm: 12.5,
         trafficSeverity: TrafficSeverity.clear,
-        spokenSummary: 'Commute to $end is estimated at 24 minutes under nominal traffic conditions, sir.',
+        meetingTime: targetArrivalTime,
+        recommendedDepartureTime: departureTime,
+        spokenSummary: departureTime != null
+            ? '$source I advise departing by ${DateFormat('h:mm a').format(departureTime)}.'
+            : source,
+        isUrgent: isUrgent,
       );
       _lastStatus = status;
       notifyListeners();

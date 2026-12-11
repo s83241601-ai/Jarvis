@@ -36,12 +36,13 @@ class SoundRadarService {
         }
       }
 
-      // Live ambient sound analysis via microphone sound level
+      // Sound level is real, but naming a song needs audio fingerprinting,
+      // which this app does not do. Report the level and ask for a hint.
       final currentLevel = VoiceService.instance.soundLevel.value;
       if (currentLevel > 15.0) {
-        return 'Sir, acoustic receptors detect active rhythmic music playing nearby at an intensity of ${currentLevel.toStringAsFixed(1)} dB.';
+        return 'I hear sound at ${currentLevel.toStringAsFixed(1)} dB, sir, but I cannot name a song from a sound level. Give me the song name or artist and I will look it up.';
       } else {
-        return 'Acoustic levels are nominal. Ambient audio does not indicate clear identifiable musical patterns currently, sir.';
+        return 'The room is quiet at ${currentLevel.toStringAsFixed(1)} dB, sir. I cannot identify music from this level alone.';
       }
     } catch (_) {
       return 'Unable to resolve acoustic music fingerprint at this moment, sir.';

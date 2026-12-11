@@ -179,31 +179,17 @@ class NetworkAuditService extends ChangeNotifier {
 
       return _lastReport!;
     } catch (_) {
-      // Return baseline audit report
+      // Never invent devices or a security score. Report the failure.
       _lastReport = NetworkAuditReport(
-        localIp: '192.168.1.105',
-        subnetPrefix: '192.168.1.0/24',
-        totalDevicesFound: 3,
-        devices: [
-          NetworkDevice(
-            ip: '192.168.1.1',
-            mac: '00:1A:2B:3C:4D:5E',
-            vendor: 'Cisco / Linksys Gateway',
-            hostname: 'Wi-Fi Router',
-            openPorts: [80, 443],
-            isGateway: true,
-          ),
-          NetworkDevice(
-            ip: '192.168.1.105',
-            mac: 'Local-Device',
-            vendor: 'Motorola Mobility',
-            hostname: 'J.A.R.V.I.S. Host Device',
-            openPorts: [],
-          ),
+        localIp: 'unknown',
+        subnetPrefix: 'unknown',
+        totalDevicesFound: 0,
+        devices: const [],
+        securityScore: 0,
+        vulnerabilities: const [
+          'The network scan failed. Check the Wi-Fi connection and try again.',
         ],
-        securityScore: 95,
-        vulnerabilities: ['Subnet firewall active and secured.'],
-        pingLatencyMs: 14,
+        pingLatencyMs: 0,
         auditedAt: DateTime.now(),
       );
       return _lastReport!;
@@ -262,10 +248,16 @@ class NetworkAuditService extends ChangeNotifier {
     final score = report.securityScore;
     final ping = report.pingLatencyMs;
 
-    final cameras = report.devices.where((d) => d.isCameraStream).length;
-    final cameraStr = cameras > 0 ? ' Discovered $cameras active IP camera streams.' : '';
+    if (count == 0 && score == 0) {
+      return 'The network scan failed, sir. I could not read the local network. Check the Wi-Fi connection and try again.';
+    }
 
-    return 'Network cyber audit complete, sir. $count connected devices detected on local subnet ${report.subnetPrefix}. Gateway ping latency is $ping milliseconds. Overall security score is $score out of 100.$cameraStr All shields operational.';
+    final cameras = report.devices.where((d) => d.isCameraStream).length;
+    final cameraStr = cameras > 0
+        ? ' I found $cameras unencrypted camera stream${cameras == 1 ? '' : 's'}.'
+        : '';
+
+    return 'Network audit complete, sir. $count connected devices found on subnet ${report.subnetPrefix}. Gateway ping latency is $ping milliseconds. Security score is $score out of 100.$cameraStr';
   }
 }
 

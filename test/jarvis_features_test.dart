@@ -533,20 +533,27 @@ void main() {
       await recorder.deleteSkill(skill.id);
     });
 
-    test('Smart Home Service parses voice commands and configures payloads', () async {
+    test('Smart Home Service parses voice commands and refuses when unconfigured', () async {
       final smartHome = SmartHomeService.instance;
 
-      final turnOnReply = await smartHome.handleVoiceCommand('turn on the living room light at 80%');
-      expect(turnOnReply, contains('80 percent'));
+      final turnOn = smartHome.parseVoiceCommand('turn on the living room light at 80%');
+      expect(turnOn.action, 'on');
+      expect(turnOn.brightness, 80);
 
-      final turnOffReply = await smartHome.handleVoiceCommand('turn off the lights');
-      expect(turnOffReply, contains('deactivated'));
+      final turnOff = smartHome.parseVoiceCommand('turn off the lights');
+      expect(turnOff.action, 'off');
 
-      final dimReply = await smartHome.handleVoiceCommand('dim the lights to 15%');
-      expect(dimReply, contains('15 percent'));
+      final dim = smartHome.parseVoiceCommand('dim the lights to 15%');
+      expect(dim.action, 'dim');
+      expect(dim.brightness, 15);
 
-      final defaultReply = await smartHome.handleVoiceCommand('toggle smart light');
-      expect(defaultReply, contains('updated'));
+      final toggle = smartHome.parseVoiceCommand('toggle smart light');
+      expect(toggle.action, 'toggle');
+
+      // No Home Assistant URL is saved in the test environment, so the
+      // service must say so instead of faking a successful light change.
+      final reply = await smartHome.handleVoiceCommand('turn on the light');
+      expect(reply, contains('not configured'));
     });
 
     test('Commute & Traffic Service calculates duration, congestion, and departure buffer', () async {

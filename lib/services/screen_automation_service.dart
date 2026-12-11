@@ -11,8 +11,9 @@ class ScreenAutomationService {
   ScreenAutomationService._();
   static final ScreenAutomationService instance = ScreenAutomationService._();
 
-  static const MethodChannel _channel =
-      MethodChannel('com.privateagent/accessibility');
+  static const MethodChannel _channel = MethodChannel(
+    'com.privateagent/accessibility',
+  );
 
   List<ScreenNode> _lastNodes = const [];
 
@@ -40,8 +41,9 @@ class ScreenAutomationService {
       _channel.invokeMethod<void>('openAppInfoSettings');
 
   Future<Size> getScreenSize() async {
-    final map = await _channel
-        .invokeMapMethod<String, dynamic>('getScreenSize');
+    final map = await _channel.invokeMapMethod<String, dynamic>(
+      'getScreenSize',
+    );
     return Size(
       (map?['width'] as num?)?.toInt() ?? 0,
       (map?['height'] as num?)?.toInt() ?? 0,
@@ -95,8 +97,9 @@ class ScreenAutomationService {
     if (q.isEmpty || pool.isEmpty) return false;
 
     // 1. Check if model targeted by node index: e.g. "#3", "[3]", "#3 \"Sign in\"" or "3"
-    final indexMatch =
-        RegExp(r'^(?:#|\[)?(\d+)(?:\])?(?:\s+["\x27]?([^"\x27]+)["\x27]?)?$').firstMatch(q);
+    final indexMatch = RegExp(
+      r'^(?:#|\[)?(\d+)(?:\])?(?:\s+["\x27]?([^"\x27]+)["\x27]?)?$',
+    ).firstMatch(q);
     if (indexMatch != null) {
       final idx = int.tryParse(indexMatch.group(1)!);
       if (idx != null) {
@@ -147,12 +150,12 @@ class ScreenAutomationService {
     int durationMs = 350,
   }) async =>
       await _channel.invokeMethod<bool>('swipe', {
-            'startX': startX,
-            'startY': startY,
-            'endX': endX,
-            'endY': endY,
-            'durationMs': durationMs,
-          }) ??
+        'startX': startX,
+        'startY': startY,
+        'endX': endX,
+        'endY': endY,
+        'durationMs': durationMs,
+      }) ??
       false;
 
   Future<bool> scroll(String direction) async =>
@@ -161,6 +164,11 @@ class ScreenAutomationService {
 
   Future<bool> typeText(String text) async =>
       await _channel.invokeMethod<bool>('typeText', {'text': text}) ?? false;
+
+  /// Pastes the clipboard into the focused editable field. Works in apps that
+  /// reject [typeText] (Flutter and web views).
+  Future<bool> pasteClipboard() async =>
+      await _channel.invokeMethod<bool>('pasteText') ?? false;
 
   Future<bool> pressKey(String key) async =>
       await _channel.invokeMethod<bool>('pressKey', {'key': key}) ?? false;

@@ -39,6 +39,182 @@ Unlike conventional voice assistants that merely return web searches or canned v
 
 ---
 
+## 🔐 What's New in v1.2.9 — Gemini Brain, OpenRouter Backup
+
+JARVIS now runs on **your** Gemini API key, with OpenRouter as the only backup.
+
+**Setup: Settings → AI Intelligence Engine → "Gemini brain + OpenRouter backup"**
+
+1. Paste your Gemini API key. Get one free at aistudio.google.com/apikey.
+2. Paste your OpenRouter key. Get one at openrouter.ai/keys. It is used only when Gemini fails.
+3. Tap **Save keys and test**. JARVIS calls Google, picks the newest Gemini chat model your key can use, and saves it.
+4. Done. Every answer, agent step, vision request and screen summary uses that model, and OpenRouter takes over if Gemini is down, busy, or out of quota.
+
+**Automatic model detection**
+- On start, and every 12 hours, JARVIS asks Google for your model list and ranks it: newer version first, then flash, then flash-lite, then pro. Stable versions beat previews.
+- If a model name is retired (HTTP 404), JARVIS finds the newest model and retries the same request once. It never fails just because a model was renamed.
+- If the check fails, the last good model stays. Nothing breaks on a network blip.
+
+**Private keys**
+- Both keys are encrypted with the Android Keystore (flutter_secure_storage), not kept in plain settings.
+- Old plain-text keys are moved into the encrypted store and deleted on first start.
+- Keys are never written to logs.
+
+**No silent errors**
+- Busy server (429) and server faults (5xx): JARVIS retries twice with a short backoff, then switches to OpenRouter.
+- Bad key (401/403): JARVIS says the key was rejected and does not loop.
+- Streaming chat falls back to the backup too, so the reply still arrives.
+- Error messages are short and say what to do.
+
+Honest limits: this needs network access and a valid key. Free Gemini quotas are small; the backup covers that. JARVIS cannot test a key that is not valid, and it cannot make Gemini create video.
+
+---
+
+## 🧠 What's New in v1.2.8 — AI App Handoff
+
+Image and video requests now go to a real AI app on the phone.
+
+- **Image**: *"Create an image of a lion."* JARVIS finds the best installed AI app for images, opens it, pastes the request in the chat and taps Send. Order: Gemini, ChatGPT, Copilot, Meta AI, Kling AI, Hailuo AI, Perplexity. Only installed apps are used.
+- **Video**: *"Make a video of a rainy street."* Order: Gemini, ChatGPT, Kling AI, Hailuo AI, Pika, Meta AI.
+- **Pick the app yourself**: *"Create an image of a lion in Gemini"* or *"make a video using ChatGPT"*.
+- **Fallback**: if no AI app is installed, or the app does not take the request, JARVIS uses the built-in image maker or writes a video plan, and says why.
+
+The request is short and direct: subject, format, light and a camera hint. JARVIS says which app it used.
+
+Honest limits: this needs the accessibility service and a signed-in AI app. The app can ask for a mode change, a subscription, or a region check, and the model can refuse. JARVIS sends the text and reports what happened; it cannot force a picture or a video. Ranking is a judgement, not a measured score.
+
+---
+
+## 🤖 What's New in v1.2.7 — Full Auto Build Handoff
+
+Build Studio now has a **Run full auto** button. JARVIS:
+
+1. Opens the ChatGPT app (or chatgpt.com if the app is not installed).
+2. Taps the input box, pastes the master-prompt request, and taps Send.
+3. Waits up to 120 seconds for the answer, then taps ChatGPT's **Copy** button.
+4. Reads the copied master prompt from the clipboard.
+5. Opens the Freebuff app (or freebuff.com), pastes the master prompt, and taps Send.
+6. Stores the master prompt in Build Studio, so you can read or copy it later.
+
+The screen shows each step as it happens. If a step fails, JARVIS names it: no input box, no Send button, no Copy button, or an empty clipboard. The text always stays on your clipboard, so you can finish by hand.
+
+Honest limits: this needs the accessibility service and the ChatGPT and Freebuff apps. A login screen, a paywall, or a "verify you are human" check stops the run. App updates can rename buttons, and then that step fails. JARVIS never sends money and never buys anything.
+
+---
+
+## 🔁 What's New in v1.2.6 — Self-Recovery Agent
+
+JARVIS can now handle many more phone jobs, and it tries to fix its own failures.
+
+- **Self-recovery**: when a task hits the step limit, JARVIS asks the backup AI for a fix and tries again for up to 6 more steps from the current screen. The log shows the advice it received.
+- **AI retry**: when the AI request fails, JARVIS retries once. After two failures, it asks a second AI and stops with its advice.
+- **Better phone playbook**: the agent now knows to use Settings search, the Android share sheet, scrolling to hidden fields, and the Clock, Phone and Contacts apps for alarms, calls and reminders. After three failed actions it goes back to a known screen and restarts the goal.
+- **Second opinion on failure**: when a JARVIS voice task fails, it speaks a short fix from the backup AI.
+
+Honest limits: no app can do *every* possible task. These still need you: banking and payment confirmation, passwords and OTP codes, fingerprint checks, DRM video apps, work profiles, and apps that block accessibility. In-app screens can change at any time, so a task can fail on a new layout. JARVIS says when it is stuck. It does not pretend a task worked.
+
+---
+
+## 🎨 What's New in v1.2.5 — AI Toolkit & Second Opinion
+
+JARVIS can now use AI to make things, and it can ask another AI for help.
+
+- **Images**: say *"Create an image of a lion in the rain."* JARVIS builds the prompt, renders the picture with a free image model, and saves it in **Pictures/JARVIS AI**. No image API key is needed.
+- **Videos**: say *"Make a video of a rainy street in Mumbai."* JARVIS writes a logline, a shot list with camera moves, the exact text-to-video prompt for Sora, Veo or Kling, and a caption. It copies the plan to the clipboard. **JARVIS cannot render video by itself** and says so.
+- **Prompts**: say *"Write an image prompt for a robot reading a book."* The prompt is copied to the clipboard.
+- **Second opinion**: say *"Ask ChatGPT how to fix a slow phone"* or *"Ask Gemini about my battery."* JARVIS asks the backup AI provider and speaks the advice.
+- **Automatic help**: when the main AI fails, or when an on-screen task fails, JARVIS asks the backup AI for a fix and speaks the advice. Set the backup provider in **Settings → Backup provider** (for example OpenAI for ChatGPT models, or Google Gemini).
+
+Honest limits: this uses AI APIs, not the ChatGPT or Gemini apps. The image service is free and can be busy. Videos are plans, not rendered files. Advice quality depends on the backup model you choose.
+
+---
+
+## 📲 What's New in v1.2.4 — Play Store Installer
+
+Say *"Jarvis, install WhatsApp."* JARVIS finds the app on the Play Store, opens its page, taps **Install**, and checks the app list until the app is on the phone.
+
+- **Real install, not just a search page**: JARVIS reads the Play Store screen through the accessibility service and taps the Install button. It also taps Update for apps that already exist.
+- **Already installed**: it says so and stops. It does not open the app unless you ask.
+- **Paid apps**: a price tag or a Buy button stops the job. JARVIS never spends money.
+- **Confirm**: JARVIS watches the installed app list for up to 90 seconds and says when the app is installed. If the download is still running, it says that instead.
+- **Limits**: the Play Store must be signed in, and the accessibility service must be on. Google can ask for a password or fingerprint check; JARVIS cannot pass that and will tell you to look at the screen. Android does not allow silent installs.
+
+---
+
+## 🗺️ What's New in v1.2.3 — Map & Route Brief
+
+Say *"Jarvis, set location from Delhi to Jaipur."* JARVIS finds both places, briefs the distance and the normal drive time, then opens **Google Maps directions** with both places filled in. Any two places work, such as *"directions from Mumbai to Pune"*, *"what is the distance between Paris and Berlin"*, or *"navigate from my location to India Gate"*.
+
+- **Distance and time**: a road route from OpenStreetMap (OSRM). The brief says "normal traffic", because this service has no live traffic.
+- **Travel mode**: say *by car*, *walk* or *cycle* to choose the mode. The default is driving.
+- **Never invents numbers**: if a place is not found, JARVIS names it and stops. If the route service does not answer, the brief clearly says "estimate".
+- **Voice**: the brief is spoken first, then the map opens.
+
+Honest limits: place lookup is a text search, so two towns with the same name can resolve to the wrong one. The brief repeats the names JARVIS used, so check them before you drive. Live traffic is not included here; use *"how is traffic to work"* for the commute estimate.
+
+---
+
+## 🛡️ What's New in v1.2.2 — Phone Guard
+
+Say *"Jarvis, keep my phone safe"* or *"keep an eye on my phone"*. JARVIS arms its motion watchdog.
+
+When somebody lifts or moves the phone:
+
+1. JARVIS says a security warning.
+2. The **front camera** takes a photo, then the **back camera** takes a photo.
+3. Both photos are saved in **Pictures/JARVIS Sentry** on the phone.
+4. Both photos go to Telegram when your owner chat is paired.
+5. Tap **Send on WhatsApp** on the alert to open the Android share sheet with both photos. Pick WhatsApp, pick your chat, tap send.
+
+Alert history (last 10 events) is in **JARVIS Settings → Sentry Mode**. Voice: *"send sentry alert on WhatsApp"*, *"sentry status"*, *"disarm sentry"*.
+
+Honest limits: WhatsApp does not let an app post to a personal chat silently in the background, so the share sheet needs your tap. When the phone is locked, the photos wait in the alert list. The two cameras cannot open at the same time, so the second photo is up to one second later than the first. Strong bumps, bags and washing machines can cause false alerts; there are 6 seconds of cooldown between alerts.
+
+---
+
+## 🛠️ What's New in v1.2.1 — Build Studio
+
+Say *"Jarvis, build a website with many mini games"* and JARVIS opens **Build Studio**:
+
+1. **Understands the task** — names the project type (website, game, mobile app, backend, bot).
+2. **Writes the ChatGPT request** — a full brief that asks ChatGPT for one master prompt, with the feature list, file plan, design direction and 10 named content ideas for games.
+3. **Sends you to ChatGPT** — one button opens ChatGPT with that request already typed in.
+4. **Takes the master prompt back** — copy ChatGPT's reply and tap **Use ChatGPT reply**. The prompt appears in Build Studio.
+5. **Hands off to Freebuff** — **Send to Freebuff** copies the prompt and opens the Freebuff app or web workspace. Paste it and send it.
+
+You can skip ChatGPT with **Write my master prompt**: JARVIS writes the prompt itself with your AI provider, and falls back to a built-in template if the provider fails. The fallback is labelled, so you always know where a prompt came from.
+
+Honest limits: JARVIS cannot read the ChatGPT reply by itself, and it cannot type inside the Freebuff app. The prompt goes to the clipboard and you paste it. A master prompt is a plan, so Freebuff still has to build, test and fix the project. Open it from the drawer: **Build Studio**.
+
+---
+
+## 🧭 What's New in v1.2.0 — Phone Atlas & SENTINEL
+
+**Phone Atlas** gives JARVIS a working map of the phone:
+
+- **Settings Atlas** — 40 curated Android settings pages (Wi-Fi, battery, hotspot, permissions, accessibility, developer options and more). Search in plain language: *"Where is the hotspot setting?"* JARVIS finds the page and opens it.
+- **App Atlas** — installed app inventory with versions, install dates and system/user flags. Finds the right app for a task: *"Which app do I use to send a message?"*
+- **Screen Atlas** — reads the live accessibility tree, names each control and lists the actions you can take. Saves screen maps per app.
+- **Knowledge Atlas** — linked phone notes, settings and app facts with search and export.
+- **Reports** — device capability, app inventory, privacy configuration and a full JSON atlas export.
+
+Open it from the navigation drawer: **Phone Atlas & SENTINEL**.
+
+**JARVIS SENTINEL** is the security guardian:
+
+- **App scan** — new apps, version changes, developer builds, brand impersonation and risky name patterns. Android does not allow one app to read another app's permissions, so SENTINEL never claims that.
+- **Website guardian** — local phishing heuristics (lookalike domains, punycode, shorteners, risky TLDs, raw IP links, fake login paths). Add a Google Safe Browsing API key in Settings for live threat lists.
+- **Network guardian** — active connection profile, VPN, proxy, private DNS, link speed and validation state.
+- **Threat history** — findings persist on the device and high-risk findings can alert through the existing Telegram bridge.
+
+Voice commands: *"Jarvis, run a security scan"*, *"Is this link safe?"*, *"Inspect my screen"*, *"Where is the battery setting?"*, *"Show the app inventory"*.
+
+**Game Mate**: open a game and say *"Jarvis, let's play together"*. JARVIS captures the screen, asks its vision model what the game is and how to win, and says *"Sir, I am ready to play…"*. Say *"now you play"* and it plays one move at a time until it stops, wins, or hits a limit. It refuses real-money betting games and never taps payment buttons. Puzzles, card and turn-based games work best; fast action games are very hard because each move needs a screenshot and an AI reply. Open it from the drawer: **Game Mate**.
+
+**Provider upgrade**: new presets for Groq, Mistral, xAI, Cerebras, Together AI, Fireworks AI, Perplexity and Anthropic Claude, plus an optional **backup provider** that JARVIS retries when the main provider fails.
+
+---
+
 ## 🚀 What's New in v1.1.0 — The Autonomous Triad
 
 Release **v1.1.0** introduces **The Autonomous Triad** upgrade:

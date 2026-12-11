@@ -1,6 +1,7 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 
+import '../../services/gemini_model_service.dart';
 import '../../services/personality_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/telegram_service.dart';
@@ -26,9 +27,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _modelController;
   late final TextEditingController _tokenController;
   late final TextEditingController _chatsController;
+  late final TextEditingController _backupUrlController;
+  late final TextEditingController _backupKeyController;
+  late final TextEditingController _backupModelController;
+  late final TextEditingController _safeBrowsingController;
+  late final TextEditingController _geminiKeyController;
+  late final TextEditingController _openRouterKeyController;
 
   bool _obscureKey = true;
   bool _obscureToken = true;
+  bool _obscureBackupKey = true;
+  bool _obscureGeminiKey = true;
+  bool _obscureOpenRouterKey = true;
+  bool _pipelineBusy = false;
+  String _pipelineStatus = '';
+  bool _pipelineOk = false;
 
   String _lastSyncedProvider = '';
 
@@ -39,25 +52,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _apiKeyController = TextEditingController(text: _settings.apiKey);
     _modelController = TextEditingController(text: _settings.model);
     _tokenController = TextEditingController(text: _settings.telegramToken);
-    _chatsController =
-        TextEditingController(text: _settings.telegramAllowedChats.join(', '));
+    _chatsController = TextEditingController(
+      text: _settings.telegramAllowedChats.join(', '),
+    );
+    _backupUrlController = TextEditingController(text: _settings.backupBaseUrl);
+    _backupKeyController = TextEditingController(text: _settings.backupApiKey);
+    _backupModelController = TextEditingController(text: _settings.backupModel);
+    _safeBrowsingController = TextEditingController(
+      text: _settings.sentinelSafeBrowsingKey,
+    );
+    _geminiKeyController = TextEditingController(
+      text: _settings.provider == 'gemini' ? _settings.apiKey : '',
+    );
+    _openRouterKeyController = TextEditingController(
+      text: _settings.backupProvider == 'openrouter'
+          ? _settings.backupApiKey
+          : '',
+    );
     _lastSyncedProvider = _settings.provider;
 
     PersonalityService.instance.init().then((_) {
       if (mounted) setState(() {});
     });
 
-    for (final c in [
-      _baseUrlController,
-      _apiKeyController,
-      _modelController,
-    ]) {
+    for (final c in [_baseUrlController, _apiKeyController, _modelController]) {
       c.addListener(_onAiFieldChanged);
     }
-    for (final c in [
-      _tokenController,
-      _chatsController,
-    ]) {
+    for (final c in [_tokenController, _chatsController]) {
       c.addListener(_onTelegramFieldChanged);
     }
     _settings.addListener(_onSettingsChanged);
@@ -70,17 +91,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _settings.removeListener(_onSettingsChanged);
     _telegram.removeListener(_onTelegramChanged);
     PersonalityService.instance.removeListener(_onServiceChanged);
-    for (final c in [
-      _baseUrlController,
-      _apiKeyController,
-      _modelController,
-    ]) {
+    for (final c in [_baseUrlController, _apiKeyController, _modelController]) {
       c.removeListener(_onAiFieldChanged);
     }
-    for (final c in [
-      _tokenController,
-      _chatsController,
-    ]) {
+    for (final c in [_tokenController, _chatsController]) {
       c.removeListener(_onTelegramFieldChanged);
     }
     _baseUrlController.dispose();
@@ -88,6 +102,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _modelController.dispose();
     _tokenController.dispose();
     _chatsController.dispose();
+    _backupUrlController.dispose();
+    _backupKeyController.dispose();
+    _backupModelController.dispose();
+    _safeBrowsingController.dispose();
+    _geminiKeyController.dispose();
+    _openRouterKeyController.dispose();
     super.dispose();
   }
 
@@ -122,6 +142,100 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _apiKeyController.text.trim() != _settings.apiKey ||
       _modelController.text.trim() != _settings.model;
 
+  /// Saves the two keys, finds the newest Gemini model, and checks the key
+  /// against Google. OpenRouter is set as the only backup.
+  Future<void> _savePipeline() async {
+    final geminiKey = _geminiKeyController.text.trim();
+    final openRouterKey = _openRouterKeyController.text.trim();
+    if (geminiKey.isEmpty) {
+      setState(() {
+        _pipelineOk = false;
+        _pipelineStatus = 'Paste your Gemini API key first, sir.';
+      });
+      return;
+    }
+
+    setState(() {
+      _pipelineBusy = true;
+      _pipelineStatus = 'Saving keys and checking Google...';
+      _pipelineOk = false;
+    });
+
+    try {
+      await _settings.useGeminiWithOpenRouterBackup(
+        geminiKey: geminiKey,
+        openRouterKey: openRouterKey,
+      );
+      final model = await GeminiModelService.instance.verifyAndSave(geminiKey);
+
+      _apiKeyController.text = geminiKey;
+      _baseUrlController.text = _settings.baseUrl;
+      _modelController.text = model;
+      if (openRouterKey.isNotEmpty) {
+        _backupKeyController.text = openRouterKey;
+        _backupUrlController.text = _settings.backupBaseUrl;
+        _backupModelController.text = _settings.backupModel;
+      }
+      if (!mounted) return;
+      setState(() {
+        _pipelineOk = true;
+        _pipelineStatus = openRouterKey.isEmpty
+            ? 'Gemini is ready with model $model. Add an OpenRouter key so '
+                  'the backup works.'
+            : 'Ready. Gemini model: $model. Backup: OpenRouter.';
+      });
+    } on GeminiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pipelineOk = false;
+        _pipelineStatus = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pipelineOk = false;
+        _pipelineStatus = 'Could not test the key: $e';
+      });
+    } finally {
+      if (mounted) setState(() => _pipelineBusy = false);
+    }
+  }
+
+  bool get _backupDirty =>
+      _backupUrlController.text.trim() != _settings.backupBaseUrl ||
+      _backupKeyController.text.trim() != _settings.backupApiKey ||
+      _backupModelController.text.trim() != _settings.backupModel;
+
+  Future<void> _saveBackupSettings() async {
+    await _settings.setBackupBaseUrl(_backupUrlController.text);
+    await _settings.setBackupApiKey(_backupKeyController.text);
+    await _settings.setBackupModel(_backupModelController.text);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Backup provider saved. JARVIS will retry on it if the main provider fails.',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _saveSentinelSettings() async {
+    await _settings.setSentinelSafeBrowsingKey(
+      _safeBrowsingController.text.trim(),
+    );
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('SENTINEL settings saved.'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   bool get _telegramDirty =>
       _tokenController.text.trim() != _settings.telegramToken ||
       _chatsController.text.trim() != _settings.telegramAllowedChats.join(', ');
@@ -145,14 +259,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SnackBar(
           content: const Row(
             children: [
-              Icon(Icons.check_circle_outline, color: Colors.greenAccent, size: 20),
+              Icon(
+                Icons.check_circle_outline,
+                color: Colors.greenAccent,
+                size: 20,
+              ),
               SizedBox(width: 10),
               Text('Telegram configuration saved & reloaded'),
             ],
           ),
           duration: const Duration(seconds: 2),
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
         ),
       );
   }
@@ -169,14 +289,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SnackBar(
           content: const Row(
             children: [
-              Icon(Icons.check_circle_outline, color: Colors.greenAccent, size: 20),
+              Icon(
+                Icons.check_circle_outline,
+                color: Colors.greenAccent,
+                size: 20,
+              ),
               SizedBox(width: 10),
               Text('AI provider settings saved successfully'),
             ],
           ),
           duration: const Duration(seconds: 2),
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
         ),
       );
   }
@@ -249,6 +375,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: 'AI Intelligence Engine',
                   color: const Color(0xFF818CF8),
                 ),
+                _aiPipelineCard(),
+                const SizedBox(height: 16),
                 _aiProviderCard(),
                 const SizedBox(height: 22),
 
@@ -266,6 +394,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   color: const Color(0xFF38BDF8),
                 ),
                 _permissionsCard(),
+                const SizedBox(height: 22),
+
+                _sectionHeader(
+                  icon: Icons.shield_rounded,
+                  title: 'JARVIS SENTINEL Security',
+                  color: const Color(0xFFFF5252),
+                ),
+                _sentinelCard(),
                 const SizedBox(height: 22),
 
                 _sectionHeader(
@@ -330,6 +466,122 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Widget _aiPipelineCard() {
+    final ready = _pipelineOk;
+    return GlassCard(
+      borderRadius: 22,
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Gemini brain + OpenRouter backup',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Paste your Gemini API key. JARVIS finds the newest Gemini model '
+            'for your key and uses it for every answer, every agent step and '
+            'every screen read. If Gemini fails, JARVIS uses OpenRouter. Both '
+            'keys are encrypted on this phone.',
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.45,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 12),
+          GlassTextField(
+            controller: _geminiKeyController,
+            labelText: 'Gemini API key',
+            hintText: 'AIza...',
+            obscureText: _obscureGeminiKey,
+            prefixIcon: const Icon(Icons.auto_awesome_rounded, size: 20),
+            suffixIcon: IconButton(
+              icon: Icon(
+                _obscureGeminiKey
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                size: 20,
+              ),
+              onPressed: () =>
+                  setState(() => _obscureGeminiKey = !_obscureGeminiKey),
+            ),
+          ),
+          const SizedBox(height: 12),
+          GlassTextField(
+            controller: _openRouterKeyController,
+            labelText: 'OpenRouter API key (backup)',
+            hintText: 'sk-or-v1-...',
+            obscureText: _obscureOpenRouterKey,
+            prefixIcon: const Icon(Icons.shield_outlined, size: 20),
+            suffixIcon: IconButton(
+              icon: Icon(
+                _obscureOpenRouterKey
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                size: 20,
+              ),
+              onPressed: () => setState(
+                () => _obscureOpenRouterKey = !_obscureOpenRouterKey,
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: ElevatedButton.icon(
+              onPressed: _pipelineBusy ? null : _savePipeline,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF6366F1),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+              icon: _pipelineBusy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.rocket_launch_rounded, size: 18),
+              label: Text(
+                _pipelineBusy ? 'Checking...' : 'Save keys and test',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+          if (_pipelineStatus.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              _pipelineStatus,
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.4,
+                color: ready ? Colors.greenAccent : Colors.amber,
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Text(
+            'Get a free Gemini key at aistudio.google.com/apikey. Get an '
+            'OpenRouter key at openrouter.ai/keys.',
+            style: TextStyle(
+              fontSize: 10.5,
+              height: 1.4,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _aiProviderCard() {
     return GlassCard(
       borderRadius: 22,
@@ -370,7 +622,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             prefixIcon: const Icon(Icons.vpn_key_outlined, size: 20),
             suffixIcon: IconButton(
               icon: Icon(
-                _obscureKey ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                _obscureKey
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
                 size: 20,
               ),
               onPressed: () => setState(() => _obscureKey = !_obscureKey),
@@ -395,7 +649,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? const Color(0xFF6366F1)
                     : Theme.of(context).colorScheme.surfaceContainerHighest,
                 foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
                 elevation: _aiDirty ? 4 : 0,
               ),
               icon: Icon(
@@ -404,7 +660,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               label: Text(
                 _aiDirty ? 'Save changes' : 'Saved',
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13.5,
+                ),
               ),
             ),
           ),
@@ -418,6 +677,92 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ),
+          const SizedBox(height: 14),
+          const Divider(height: 1),
+          const SizedBox(height: 10),
+          const Text(
+            'Backup provider (optional)',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'If the main provider fails, JARVIS retries once here.',
+            style: TextStyle(
+              fontSize: 11.5,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            key: ValueKey('backup-${_settings.backupProvider}'),
+            initialValue: _settings.backupProvider,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Backup provider',
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              isDense: true,
+            ),
+            items: [
+              for (final entry in SettingsService.providers.entries)
+                DropdownMenuItem(
+                  value: entry.key,
+                  child: Text('${entry.value.label} · backup'),
+                ),
+            ],
+            onChanged: (value) {
+              if (value == null) return;
+              _settings.setBackupProvider(value);
+              _backupUrlController.text = _settings.backupBaseUrl;
+              _backupModelController.text = _settings.backupModel;
+              setState(() {});
+            },
+          ),
+          const SizedBox(height: 12),
+          GlassTextField(
+            controller: _backupUrlController,
+            labelText: 'Backup base URL',
+            hintText: 'https://api.example.com/v1',
+            prefixIcon: const Icon(Icons.link_rounded, size: 20),
+            keyboardType: TextInputType.url,
+          ),
+          const SizedBox(height: 12),
+          GlassTextField(
+            controller: _backupKeyController,
+            labelText: 'Backup API key',
+            obscureText: _obscureBackupKey,
+            prefixIcon: const Icon(Icons.vpn_key_outlined, size: 20),
+            suffixIcon: IconButton(
+              icon: Icon(
+                _obscureBackupKey
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                size: 20,
+              ),
+              onPressed: () =>
+                  setState(() => _obscureBackupKey = !_obscureBackupKey),
+            ),
+          ),
+          const SizedBox(height: 12),
+          GlassTextField(
+            controller: _backupModelController,
+            labelText: 'Backup model',
+            hintText: 'llama-3.3-70b-versatile',
+            prefixIcon: const Icon(Icons.psychology_outlined, size: 20),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            height: 44,
+            child: OutlinedButton.icon(
+              onPressed: _backupDirty ? _saveBackupSettings : null,
+              icon: const Icon(Icons.save_rounded, size: 18),
+              label: Text(
+                _backupDirty ? 'Save backup provider' : 'Backup saved',
+              ),
+            ),
+          ),
           const SizedBox(height: 14),
           const Divider(height: 1),
           const SizedBox(height: 10),
@@ -526,13 +871,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                               decoration: BoxDecoration(
                                 color: isAlwaysOn
-                                    ? const Color(0xFF00E5FF).withValues(alpha: 0.18)
+                                    ? const Color(
+                                        0xFF00E5FF,
+                                      ).withValues(alpha: 0.18)
                                     : theme.colorScheme.surfaceContainerHighest,
                                 borderRadius: BorderRadius.circular(6),
                                 border: Border.all(
                                   color: isAlwaysOn
-                                      ? const Color(0xFF00E5FF).withValues(alpha: 0.6)
-                                      : theme.colorScheme.outline.withValues(alpha: 0.3),
+                                      ? const Color(
+                                          0xFF00E5FF,
+                                        ).withValues(alpha: 0.6)
+                                      : theme.colorScheme.outline.withValues(
+                                          alpha: 0.3,
+                                        ),
                                   width: 0.8,
                                 ),
                               ),
@@ -575,17 +926,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 runSpacing: 6,
                 children: [
                   GlassPill(
-                    icon: const Icon(Icons.mic_rounded, size: 13, color: Color(0xFF00E5FF)),
+                    icon: const Icon(
+                      Icons.mic_rounded,
+                      size: 13,
+                      color: Color(0xFF00E5FF),
+                    ),
                     label: isAlwaysOn ? 'Hands-Free Receptors' : 'Tap to Talk',
                     color: const Color(0xFF00E5FF),
                   ),
                   GlassPill(
-                    icon: const Icon(Icons.record_voice_over_rounded, size: 13, color: Color(0xFFFFD700)),
+                    icon: const Icon(
+                      Icons.record_voice_over_rounded,
+                      size: 13,
+                      color: Color(0xFFFFD700),
+                    ),
                     label: '$voice Studio Voice',
                     color: const Color(0xFFFFD700),
                   ),
                   GlassPill(
-                    icon: const Icon(Icons.psychology_outlined, size: 13, color: Color(0xFFBA68C8)),
+                    icon: const Icon(
+                      Icons.psychology_outlined,
+                      size: 13,
+                      color: Color(0xFFBA68C8),
+                    ),
                     label: '$persona Tone',
                     color: const Color(0xFFBA68C8),
                   ),
@@ -605,9 +968,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: InkWell(
         borderRadius: BorderRadius.circular(22),
         onTap: () {
-          Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const PermissionsScreen()),
-          );
+          Navigator.of(
+            context,
+          ).push(MaterialPageRoute(builder: (_) => const PermissionsScreen()));
         },
         child: Padding(
           padding: const EdgeInsets.all(18),
@@ -648,7 +1011,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         Text(
                           'Microphone, SMS stream, Email inbox & Accessibility service',
                           style: TextStyle(
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                             fontSize: 12,
                           ),
                         ),
@@ -659,7 +1024,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Icon(
                     Icons.arrow_forward_ios_rounded,
                     size: 16,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+                    color: Theme.of(
+                      context,
+                    ).colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
                   ),
                 ],
               ),
@@ -669,22 +1036,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 runSpacing: 6,
                 children: [
                   GlassPill(
-                    icon: Icon(Icons.sms_outlined, size: 13, color: Colors.blueAccent),
+                    icon: Icon(
+                      Icons.sms_outlined,
+                      size: 13,
+                      color: Colors.blueAccent,
+                    ),
                     label: 'SMS Inbox',
                     color: Colors.blueAccent,
                   ),
                   GlassPill(
-                    icon: Icon(Icons.mark_email_unread_outlined, size: 13, color: Colors.amber),
+                    icon: Icon(
+                      Icons.mark_email_unread_outlined,
+                      size: 13,
+                      color: Colors.amber,
+                    ),
                     label: 'Email Stream',
                     color: Colors.amber,
                   ),
                   GlassPill(
-                    icon: Icon(Icons.mic_rounded, size: 13, color: Color(0xFF00E5FF)),
+                    icon: Icon(
+                      Icons.mic_rounded,
+                      size: 13,
+                      color: Color(0xFF00E5FF),
+                    ),
                     label: 'Mic Receptor',
                     color: Color(0xFF00E5FF),
                   ),
                   GlassPill(
-                    icon: Icon(Icons.accessibility_new_rounded, size: 13, color: Color(0xFF818CF8)),
+                    icon: Icon(
+                      Icons.accessibility_new_rounded,
+                      size: 13,
+                      color: Color(0xFF818CF8),
+                    ),
                     label: 'Screen Touch',
                     color: Color(0xFF818CF8),
                   ),
@@ -693,6 +1076,58 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _sentinelCard() {
+    final theme = Theme.of(context);
+    return GlassCard(
+      borderRadius: 22,
+      padding: const EdgeInsets.all(18),
+      borderColor: const Color(0xFFFF5252).withValues(alpha: 0.3),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Website reputation checks',
+            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'SENTINEL always runs local phishing checks. Add a Google Safe '
+            'Browsing API key to also check links against Google threat lists.',
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.4,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          GlassTextField(
+            controller: _safeBrowsingController,
+            labelText: 'Safe Browsing API key',
+            prefixIcon: const Icon(Icons.security_rounded, size: 20),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            height: 44,
+            child: OutlinedButton.icon(
+              onPressed: _saveSentinelSettings,
+              icon: const Icon(Icons.save_rounded, size: 18),
+              label: const Text('Save SENTINEL key'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          GlassSwitchTile(
+            title: 'Scan on app start',
+            subtitle: 'Run a quiet app and network scan when JARVIS starts',
+            icon: Icons.radar_rounded,
+            value: _settings.sentinelAutoScan,
+            onChanged: (v) => _settings.setSentinelAutoScan(v),
+          ),
+        ],
       ),
     );
   }
@@ -718,7 +1153,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             min: 200,
             max: 5000,
             divisions: 24,
-            displayValue: '${(_settings.stepDelayMs / 1000).toStringAsFixed(1)}s',
+            displayValue:
+                '${(_settings.stepDelayMs / 1000).toStringAsFixed(1)}s',
             onChanged: (v) => _settings.setStepDelayMs(v.round()),
           ),
           const SizedBox(height: 4),
@@ -753,7 +1189,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           GlassSwitchTile(
             title: 'Enable Telegram Remote Bridge',
-            subtitle: running ? 'Bot actively polling for commands' : 'Bot service stopped',
+            subtitle: running
+                ? 'Bot actively polling for commands'
+                : 'Bot service stopped',
             icon: Icons.send_rounded,
             value: _settings.telegramEnabled,
             onChanged: (v) async {
@@ -773,7 +1211,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             prefixIcon: const Icon(Icons.key_outlined, size: 20),
             suffixIcon: IconButton(
               icon: Icon(
-                _obscureToken ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                _obscureToken
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
                 size: 20,
               ),
               onPressed: () => setState(() => _obscureToken = !_obscureToken),
@@ -797,16 +1237,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? const Color(0xFF0EA5E9)
                     : Theme.of(context).colorScheme.surfaceContainerHighest,
                 foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
                 elevation: _telegramDirty ? 4 : 0,
               ),
               icon: Icon(
-                _telegramDirty ? Icons.save_rounded : Icons.check_circle_outline,
+                _telegramDirty
+                    ? Icons.save_rounded
+                    : Icons.check_circle_outline,
                 size: 18,
               ),
               label: Text(
                 _telegramDirty ? 'Save Telegram settings' : 'Telegram saved',
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13.5,
+                ),
               ),
             ),
           ),
@@ -817,11 +1264,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
               decoration: BoxDecoration(
                 color: Colors.greenAccent.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.35)),
+                border: Border.all(
+                  color: Colors.greenAccent.withValues(alpha: 0.35),
+                ),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.verified_user_rounded, size: 18, color: Colors.greenAccent),
+                  const Icon(
+                    Icons.verified_user_rounded,
+                    size: 18,
+                    color: Colors.greenAccent,
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -839,7 +1292,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           'Chat ID: $owner',
                           style: TextStyle(
                             fontSize: 11.5,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -849,21 +1304,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextButton.styleFrom(
                       foregroundColor: Colors.redAccent,
                       backgroundColor: Colors.redAccent.withValues(alpha: 0.12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
                     ),
                     icon: const Icon(Icons.link_off_rounded, size: 15),
-                    label: const Text('Unpair', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                    label: const Text(
+                      'Unpair',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                      ),
+                    ),
                     onPressed: () async {
                       await _settings.setTelegramOwnerChatId('');
                       if (!mounted) return;
                       setState(() {});
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
-                          content: const Text('Telegram owner pairing unlinked'),
+                          content: const Text(
+                            'Telegram owner pairing unlinked',
+                          ),
                           duration: const Duration(seconds: 2),
                           behavior: SnackBarBehavior.floating,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                         ),
                       );
                     },
@@ -877,11 +1347,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
               decoration: BoxDecoration(
                 color: Colors.amberAccent.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.25)),
+                border: Border.all(
+                  color: Colors.amberAccent.withValues(alpha: 0.25),
+                ),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.link_outlined, size: 18, color: Colors.amberAccent),
+                  const Icon(
+                    Icons.link_outlined,
+                    size: 18,
+                    color: Colors.amberAccent,
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -899,7 +1375,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           'Send /start or /pair to your bot in Telegram to auto-pair, or enter Chat IDs above.',
                           style: TextStyle(
                             fontSize: 11,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -987,7 +1465,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Icon(
               icon,
               size: 20,
-              color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+              color: isSelected
+                  ? theme.colorScheme.primary
+                  : theme.colorScheme.onSurfaceVariant,
             ),
             const SizedBox(height: 6),
             Text(
@@ -995,7 +1475,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurface,
+                color: isSelected
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.onSurface,
               ),
             ),
           ],

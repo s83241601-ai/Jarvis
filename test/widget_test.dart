@@ -129,6 +129,8 @@ void main() {
     await tester.pumpAndSettle();
 
     // Select the Ollama provider chip (fills the default model).
+    await tester.ensureVisible(find.text('Ollama (local)'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Ollama (local)'));
     await tester.pumpAndSettle();
     expect(find.text('llama3.2'), findsOneWidget);
@@ -141,6 +143,8 @@ void main() {
 
     // Change an unrelated setting — this used to reset the Model field
     // back to the provider default.
+    await tester.ensureVisible(find.text('Send system prompt'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Send system prompt'));
     await tester.pumpAndSettle();
 
@@ -150,33 +154,42 @@ void main() {
     expect(modelField.controller!.text, 'qwen2.5:7b');
 
     // Saving persists the custom model, not the default.
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     expect(settings.model, 'qwen2.5:7b');
   });
 
   group('JARVIS & Hermes Workflow tests', () {
-    test('WorkflowService matches study, sleep, and cinema protocols', () async {
-      SharedPreferences.setMockInitialValues({});
-      final workflows = WorkflowService.instance;
-      await workflows.init();
+    test(
+      'WorkflowService matches study, sleep, and cinema protocols',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final workflows = WorkflowService.instance;
+        await workflows.init();
 
-      final studyMatch = workflows.findMatch('Jarvis I have to study for exams');
-      expect(studyMatch, isNotNull);
-      expect(studyMatch!.id, 'study');
-      expect(studyMatch.brightness, 0.45);
-      expect(studyMatch.volume, 0.0);
+        final studyMatch = workflows.findMatch(
+          'Jarvis I have to study for exams',
+        );
+        expect(studyMatch, isNotNull);
+        expect(studyMatch!.id, 'study');
+        expect(studyMatch.brightness, 0.45);
+        expect(studyMatch.volume, 0.0);
 
-      final nightMatch = workflows.findMatch('going to sleep now goodnight');
-      expect(nightMatch, isNotNull);
-      expect(nightMatch!.id, 'night');
-      expect(nightMatch.brightness, 0.05);
+        final nightMatch = workflows.findMatch('going to sleep now goodnight');
+        expect(nightMatch, isNotNull);
+        expect(nightMatch!.id, 'night');
+        expect(nightMatch.brightness, 0.05);
 
-      final cinemaMatch = workflows.findMatch('let us watch a movie in cinema mode');
-      expect(cinemaMatch, isNotNull);
-      expect(cinemaMatch!.id, 'cinema');
-      expect(cinemaMatch.volume, 0.70);
-    });
+        final cinemaMatch = workflows.findMatch(
+          'let us watch a movie in cinema mode',
+        );
+        expect(cinemaMatch, isNotNull);
+        expect(cinemaMatch!.id, 'cinema');
+        expect(cinemaMatch.volume, 0.70);
+      },
+    );
 
     test('SettingsService persists JARVIS configuration', () async {
       SharedPreferences.setMockInitialValues({});
@@ -210,9 +223,15 @@ void main() {
 
     test('VoiceService sanitizes J.A.R.V.I.S. into natural spoken Jarvis', () {
       final voice = VoiceService.instance;
-      expect(voice.sanitizeForSpeech('I am J.A.R.V.I.S., sir.'), 'I am Jarvis, sir.');
+      expect(
+        voice.sanitizeForSpeech('I am J.A.R.V.I.S., sir.'),
+        'I am Jarvis, sir.',
+      );
       expect(voice.sanitizeForSpeech('Hello J.A.R.V.I.S'), 'Hello Jarvis');
-      expect(voice.sanitizeForSpeech('Welcome to JARVIS mode'), 'Welcome to Jarvis mode');
+      expect(
+        voice.sanitizeForSpeech('Welcome to JARVIS mode'),
+        'Welcome to Jarvis mode',
+      );
     });
   });
 }

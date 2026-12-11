@@ -53,6 +53,13 @@ class SmartHomeService extends ChangeNotifier {
     return url.replaceAll(RegExp(r'/+$'), '');
   }
 
+  /// Home Assistant always needs a URL and a long-lived access token.
+  bool get isConfigured {
+    final settings = SettingsService.instance;
+    return settings.homeAssistantUrl.trim().isNotEmpty &&
+        settings.homeAssistantToken.trim().isNotEmpty;
+  }
+
   Map<String, String> _headers() {
     final token = SettingsService.instance.homeAssistantToken.trim();
     return {
@@ -135,29 +142,8 @@ class SmartHomeService extends ChangeNotifier {
       debugPrint('[SmartHomeService] Refresh entities error: $e');
     }
 
-    if (_entities.isEmpty) {
-      // Provide standard default entities for offline/demo configuration
-      _entities.clear();
-      _entities.addAll([
-        const SmartDeviceEntity(
-          entityId: 'light.living_room',
-          friendlyName: 'Living Room Lights',
-          state: 'off',
-        ),
-        const SmartDeviceEntity(
-          entityId: 'light.desk_lamp',
-          friendlyName: 'Desk Lamp',
-          state: 'off',
-        ),
-        const SmartDeviceEntity(
-          entityId: 'scene.cinema_mode',
-          friendlyName: 'Cinema Mode Scene',
-          state: 'scening',
-        ),
-      ]);
-      notifyListeners();
-    }
-
+    // No fake devices. An empty list means Home Assistant is not configured
+    // or has no lights, switches or scenes.
     return _entities;
   }
 
@@ -231,46 +217,66 @@ class SmartHomeService extends ChangeNotifier {
     );
   }
 
-  /// Interprets natural voice commands for smart home controls.
-  Future<String> handleVoiceCommand(String speech) async {
+  /// Parses a smart home voice command without touching the network.
+  /// Action is one of: `on`, `off`, `dim`, `toggle`.
+  ({String action, int? brightness}) parseVoiceCommand(String speech) {
     final lower = speech.toLowerCase();
-
-    // 1. Turn on lights / switch
-    if (lower.contains('turn on') || lower.contains('switch on')) {
-      int? brightness;
-      if (lower.contains('%')) {
-        final match = RegExp(r'(\d+)\s*%').firstMatch(lower);
-        if (match != null) {
-          brightness = int.tryParse(match.group(1)!);
-        }
-      }
-
-      await turnOn(brightnessPct: brightness);
-      return brightness != null
-          ? 'Illumination calibrated to $brightness percent, sir. Let me know if you need anything else.'
-          : 'Smart lights engaged, sir. All systems operating normally.';
-    }
-
-    // 2. Turn off lights / switches
-    if (lower.contains('turn off') || lower.contains('switch off') || lower.contains('lights out')) {
-      await turnOff();
-      return 'Smart lighting deactivated, sir. Environment dimmed.';
-    }
-
-    // 3. Dim lights
-    if (lower.contains('dim')) {
-      var pct = 20;
+    int? brightness;
+    if (lower.contains('%')) {
       final match = RegExp(r'(\d+)\s*%').firstMatch(lower);
-      if (match != null) {
-        pct = int.tryParse(match.group(1)!) ?? 20;
-      }
-      await turnOn(brightnessPct: pct);
-      return 'Lights dimmed to $pct percent for optimal focus, sir.';
+      if (match != null) brightness = int.tryParse(match.group(1)!);
     }
 
-    // Default toggle
-    await toggle();
-    return 'Smart home device state updated for you, sir.';
+    if (lower.contains('turn on') || lower.contains('switch on')) {
+      return (action: 'on', brightness: brightness);
+    }
+    if (lower.contains('turn off') ||
+        lower.contains('switch off') ||
+        lower.contains('lights out')) {
+      return (action: 'off', brightness: null);
+    }
+    if (lower.contains('dim')) {
+      return (action: 'dim', brightness: brightness ?? 20);
+    }
+    return (action: 'toggle', brightness: null);
+  }
+
+  /// Interprets natural voice commands for smart home controls.
+  ///
+  /// Reports failure honestly. It never says a device changed state when the
+  /// Home Assistant request failed.
+  Future<String> handleVoiceCommand(String speech) async {
+    if (!isConfigured) {
+      return 'Smart home is not configured yet, sir. Add your Home Assistant URL and token in Settings first.';
+    }
+
+    final command = parseVoiceCommand(speech);
+    final failed =
+        'I could not reach Home Assistant, sir. Check the URL, token and network.';
+
+    switch (command.action) {
+      case 'on':
+        final ok = await turnOn(brightnessPct: command.brightness);
+        if (!ok) return failed;
+        return command.brightness != null
+            ? 'Illumination calibrated to ${command.brightness} percent, sir.'
+            : 'Smart lights engaged, sir.';
+
+      case 'off':
+        final ok = await turnOff();
+        if (!ok) return failed;
+        return 'Smart lighting deactivated, sir.';
+
+      case 'dim':
+        final pct = command.brightness ?? 20;
+        final ok = await turnOn(brightnessPct: pct);
+        if (!ok) return failed;
+        return 'Lights dimmed to $pct percent, sir.';
+
+      default:
+        final ok = await toggle();
+        return ok ? 'Smart home device state updated, sir.' : failed;
+    }
   }
 }
 
