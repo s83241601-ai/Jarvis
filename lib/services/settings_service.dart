@@ -333,9 +333,9 @@ class SettingsService extends ChangeNotifier {
   }
 
   /// Delay between loop iterations, lets the UI settle after each action.
-  int get stepDelayMs => _prefs?.getInt('agent_step_delay_ms') ?? 1200;
+  int get stepDelayMs => _prefs?.getInt('agent_step_delay_ms') ?? 300;
   Future<void> setStepDelayMs(int value) async {
-    await _prefs?.setInt('agent_step_delay_ms', value.clamp(200, 10000));
+    await _prefs?.setInt('agent_step_delay_ms', value.clamp(100, 5000));
     notifyListeners();
   }
 

@@ -39,6 +39,7 @@ import 'inbox_service.dart';
 import 'jarvis_tools_service.dart';
 import 'macro_recorder_service.dart';
 import 'message_drafting_service.dart';
+import 'messaging_service.dart';
 import 'multi_task_service.dart';
 import 'network_audit_service.dart';
 import 'notes_knowledge_service.dart';
@@ -125,6 +126,7 @@ class JarvisService extends ChangeNotifier {
   VoidCallback? onWakeWordTriggered;
 
   Timer? _awakeTimer;
+  Timer? _micWatchdog;
   Timer? _speechSilenceTimer;
   Timer? _proactiveConfirmationTimer;
   Timer? _followUpSilenceTimer;
@@ -260,7 +262,7 @@ class JarvisService extends ChangeNotifier {
         _isAwake = false;
         _statusMessage = _shouldListenContinuously
             ? 'STANDBY // SAY "HEY JARVIS"'
-            : 'READY // TAP TO TALK';
+            : 'STANDBY // SAY "HEY JARVIS"';
         notifyListeners();
       }
     });
@@ -313,13 +315,36 @@ class JarvisService extends ChangeNotifier {
   }
 
   /// Ensures the Google Assistant style continuous listener is running.
+  ///
+  /// A watchdog re-arms the microphone every few seconds, so the user never has
+  /// to tap the screen to start talking again. Android stops the recognizer
+  /// after each utterance or error; this loop starts it again.
   void ensureAlwaysOnRunning() {
     if (!SettingsService.instance.jarvisAlwaysOn) return;
-    startListening();
+    unawaited(startListening());
+    _micWatchdog ??= Timer.periodic(
+      const Duration(seconds: 4),
+      _guardMicrophone,
+    );
+  }
+
+  void _guardMicrophone(Timer _) {
+    if (!SettingsService.instance.jarvisAlwaysOn) return;
+    if (_voice.isSpeaking.value) return;
+    if (_voice.isListening) return;
+    if (_executor.isBusy) return;
+    if (_phase == JarvisPhase.thinking ||
+        _phase == JarvisPhase.executing ||
+        _phase == JarvisPhase.speaking) {
+      return;
+    }
+    unawaited(startListening());
   }
 
   /// Stops Always-On supervision.
   void stopAlwaysOn() {
+    _micWatchdog?.cancel();
+    _micWatchdog = null;
     _standDown();
     stopListening();
   }
@@ -405,6 +430,39 @@ class JarvisService extends ChangeNotifier {
   }
 
   String? _extractWakeCommand(String speech) => extractWakeCommand(speech);
+
+  /// Reads a clock time from an alarm sentence. Returns null when the sentence
+  /// is not a simple alarm request.
+  static (int, int)? _parseAlarmTime(String text) {
+    final lower = text.toLowerCase();
+    if (!lower.contains('alarm') && !lower.contains('wake me')) return null;
+    if (lower.contains('cancel') ||
+        lower.contains('delete') ||
+        lower.contains('remove') ||
+        lower.contains('dismiss') ||
+        lower.contains('turn off')) {
+      return null;
+    }
+    final match = RegExp(
+      r'(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?',
+    ).firstMatch(lower);
+    if (match == null) return null;
+
+    var hour = int.tryParse(match.group(1) ?? '') ?? -1;
+    final minute = int.tryParse(match.group(2) ?? '') ?? 0;
+    final suffix = (match.group(3) ?? '').replaceAll('.', '').toLowerCase();
+    if (suffix == 'pm' && hour < 12) hour += 12;
+    if (suffix == 'am' && hour == 12) hour = 0;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+    return (hour, minute);
+  }
+
+  static String _formatClockTime(int hour, int minute) {
+    final isPm = hour >= 12;
+    final display = hour == 0 ? 12 : (hour > 12 ? hour - 12 : hour);
+    final mm = minute.toString().padLeft(2, '0');
+    return '$display:$mm ${isPm ? 'PM' : 'AM'}';
+  }
 
   /// Displays a modal dialog safely using the global navigation key.
   void _showModalSafely(Widget dialog) {
@@ -655,7 +713,7 @@ class JarvisService extends ChangeNotifier {
             candidates.any((c) => _extractWakeCommand(c) != null);
         if (_isAwake || hasWake) {
           _speechSilenceTimer?.cancel();
-          _speechSilenceTimer = Timer(const Duration(milliseconds: 950), () {
+          _speechSilenceTimer = Timer(const Duration(milliseconds: 550), () {
             final trimmed = _lastUserSpeech.trim();
             if (trimmed.isNotEmpty) {
               debugPrint(
@@ -679,7 +737,7 @@ class JarvisService extends ChangeNotifier {
                 ? (_isAwake
                       ? 'LISTENING // AUDIO RECEPTORS ACTIVE'
                       : 'STANDBY // SAY "HEY JARVIS"')
-                : 'READY // TAP TO TALK';
+                : 'STANDBY // SAY "HEY JARVIS"';
             notifyListeners();
           }
         }
@@ -824,7 +882,7 @@ class JarvisService extends ChangeNotifier {
       _phase = _executor.isBusy ? JarvisPhase.executing : JarvisPhase.idle;
       _statusMessage = _shouldListenContinuously
           ? 'STANDBY // SAY "HEY JARVIS"'
-          : 'READY // TAP TO TALK';
+          : 'STANDBY // SAY "HEY JARVIS"';
       notifyListeners();
     }
   }
@@ -845,7 +903,7 @@ class JarvisService extends ChangeNotifier {
       _phase = JarvisPhase.idle;
       _statusMessage = _shouldListenContinuously
           ? 'STANDBY // SAY "HEY JARVIS"'
-          : 'READY // TAP TO TALK';
+          : 'STANDBY // SAY "HEY JARVIS"';
       notifyListeners();
     }
   }
@@ -895,7 +953,7 @@ class JarvisService extends ChangeNotifier {
       _phase = JarvisPhase.speaking;
       _statusMessage = _shouldListenContinuously
           ? 'STANDBY // SAY "HEY JARVIS"'
-          : 'READY // TAP TO TALK';
+          : 'STANDBY // SAY "HEY JARVIS"';
       notifyListeners();
       await _voice.speak(reply);
       return;
@@ -956,6 +1014,58 @@ class JarvisService extends ChangeNotifier {
       notifyListeners();
       await _voice.speak(reply);
       return;
+    }
+
+    // 3a. Fast alarm. One local intent, no AI loop, and a repeat guard, so
+    // "wake me at 7" cannot set the same alarm again and again.
+    final alarm = _parseAlarmTime(trimmed);
+    if (alarm != null) {
+      _phase = JarvisPhase.executing;
+      _statusMessage = 'CLOCK // SETTING ONE ALARM';
+      notifyListeners();
+      final ok = await _system.setAlarm(
+        hour: alarm.$1,
+        minute: alarm.$2,
+        label: 'JARVIS alarm',
+      );
+      final spokenTime = _formatClockTime(alarm.$1, alarm.$2);
+      final reply = ok
+          ? 'Alarm set for $spokenTime, sir.'
+          : 'I could not set the alarm, sir. The Clock app did not accept it.';
+      _lastJarvisSpeech = reply;
+      _phase = JarvisPhase.speaking;
+      _statusMessage = ok ? 'ALARM SET // $spokenTime' : 'ALARM FAILED';
+      notifyListeners();
+      await _voice.speak(reply);
+      return;
+    }
+
+    // 3a-2. Fast WhatsApp send. The contact number decides the chat, so JARVIS
+    // cannot open a wrong chat and type there.
+    if (MessagingService.looksLikeWhatsAppRequest(trimmed)) {
+      final parsed = MessagingService.instance.parse(trimmed);
+      if (parsed != null) {
+        _phase = JarvisPhase.thinking;
+        _statusMessage = 'WHATSAPP // FINDING EXACT CHAT';
+        notifyListeners();
+        final body = await MessagingService.instance.expandBody(parsed.text);
+        _phase = JarvisPhase.executing;
+        notifyListeners();
+        final result = await MessagingService.instance.send(
+          text: body,
+          contact: parsed.contact,
+          firstChat: parsed.firstChat,
+        );
+        _lastJarvisSpeech = result.message;
+        _phase = JarvisPhase.speaking;
+        _statusMessage = result.sent
+            ? 'WHATSAPP // SENT'
+            : 'WHATSAPP // NEEDS YOUR HELP';
+        notifyListeners();
+        await _voice.speak(result.message);
+        await _startFollowUpListening();
+        return;
+      }
     }
 
     // 3b. Hermes Self-Evolution triggers

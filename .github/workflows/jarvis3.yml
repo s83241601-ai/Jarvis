@@ -1,0 +1,148 @@
+name: JARVIS 3 — Build Installable APK
+
+# Builds the real release APK for JARVIS 3:
+#  - one unified chat (talk + phone tasks, no mode switcher)
+#  - always-on microphone with a watchdog (no tap to talk)
+#  - faster task loop (short step delay, fast alarm and WhatsApp paths)
+#  - exact WhatsApp chat send through the contact number
+#  - one-alarm guard (no repeated alarm setting)
+#
+# Where to get the APK:
+#  1. Actions -> this run -> Artifacts -> JARVIS-APK-<version>.
+#  2. Or open Releases on the repo and download JARVIS-<version>.apk directly
+#     on the phone. Tap it to install. Allow "Install unknown apps" if asked.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main]
+    paths-ignore:
+      - '**.md'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: jarvis3-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: '3.44.9'
+
+jobs:
+  build:
+    name: Build release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Show tool versions
+        run: |
+          flutter --version
+          java -version
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run tests
+        run: flutter test
+
+      - name: Read app version
+        id: version
+        run: |
+          RAW=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')
+          NAME=${RAW%%+*}
+          CODE=${RAW##*+}
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Building version $NAME ($CODE)"
+
+      - name: Build release APK
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3 4; do
+            echo "Build attempt $attempt"
+            if flutter build apk \
+              --release \
+              --build-name="${{ steps.version.outputs.name }}.${{ github.run_number }}" \
+              --build-number="${{ github.run_number }}" \
+              2>&1 | tee build.log; then
+              exit 0
+            fi
+            if grep -qE "429|Could not resolve|Could not GET|Timeout" build.log; then
+              echo "Download problem, retrying after a pause."
+              sleep $((attempt * 30))
+            else
+              exit 1
+            fi
+          done
+          exit 1
+
+      - name: Publish build log when the build fails
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: jarvis3-log-b${{ github.run_number }}
+          name: Build log for failed run b${{ github.run_number }}
+          body: The APK build failed. This release holds the full log.
+          files: build.log
+          draft: false
+          prerelease: true
+
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "dist/JARVIS-${{ steps.version.outputs.name }}-b${{ github.run_number }}.apk"
+          ls -lh dist
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-APK-${{ steps.version.outputs.name }}-b${{ github.run_number }}
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Attach APK to a GitHub Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.name }}-b${{ github.run_number }}
+          name: JARVIS ${{ steps.version.outputs.name }} (build ${{ github.run_number }})
+          body: |
+            Installable Android APK, built from ${{ github.sha }}.
+
+            New in JARVIS 3:
+            - One chat box for talk and phone tasks. No mode switcher.
+            - One JARVIS screen: the HUD, the chat, and the mic together.
+            - Always-on microphone with automatic restart. No tap to talk.
+            - Faster replies: normal talk goes straight to the model in one call.
+            - Faster tasks: the wait between screen actions is much shorter.
+            - Exact WhatsApp chat: JARVIS finds the contact number first.
+            - Alarm fix: one alarm only, no repeated alarm setting.
+
+            Install: download the APK below, open it on the phone, and allow
+            "Install unknown apps" if Android asks.
+          files: dist/*.apk
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false

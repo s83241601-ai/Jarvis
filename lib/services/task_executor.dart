@@ -177,6 +177,25 @@ class TaskExecutor extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Adds a user line to the shared transcript (voice or typed command).
+  void addUserLine(String text) {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    _log(ChatMessage.user(clean));
+  }
+
+  /// Adds a short spoken reply to the transcript when no task step exists.
+  void addAgentLine(String text) {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    if (logs.isNotEmpty &&
+        logs.last.role == ChatRole.agent &&
+        logs.last.text.trim() == clean) {
+      return;
+    }
+    _log(ChatMessage.agent(clean));
+  }
+
   /// Clears the live transcript so the user can start a fresh chat session.
   /// Ignored while a task is running (the transcript belongs to that run).
   void clearTranscript() {

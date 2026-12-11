@@ -96,12 +96,29 @@ class SystemControlService {
   // Alarms
   // ------------------------------------------------------------------
 
+  DateTime? _lastAlarmAt;
+  String? _lastAlarmKey;
+
+  /// Sets one alarm. A repeat request for the same time within two minutes
+  /// returns true without opening the Clock app again, so an automation loop
+  /// cannot create the same alarm many times.
   Future<bool> setAlarm({
     required int hour,
     required int minute,
-    String label = 'PrivateAgent alarm',
+    String label = 'JARVIS alarm',
   }) async {
     if (!Platform.isAndroid) return false;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return false;
+
+    final key = '$hour:$minute:${label.toLowerCase()}';
+    final now = DateTime.now();
+    final last = _lastAlarmAt;
+    if (last != null &&
+        _lastAlarmKey == key &&
+        now.difference(last) < const Duration(minutes: 2)) {
+      return true;
+    }
+
     try {
       final intent = AndroidIntent(
         action: 'android.intent.action.SET_ALARM',
@@ -109,9 +126,12 @@ class SystemControlService {
           'android.intent.extra.alarm.HOUR': hour,
           'android.intent.extra.alarm.MINUTES': minute,
           'android.intent.extra.alarm.MESSAGE': label,
+          'android.intent.extra.alarm.SKIP_UI': true,
         },
       );
       await intent.launch();
+      _lastAlarmKey = key;
+      _lastAlarmAt = now;
       return true;
     } catch (_) {
       return false;

@@ -852,8 +852,10 @@ HUMAN CONVERSATIONAL RULES & TONE SHIFTING:
   * For casual conversation and everyday chat: Be warm, genuine, witty, and companionable.
 - Vary your openings and closings naturally. You may organically ask a contextual follow-up or simply conclude with poise.
 
-You cannot directly tap the screen in this mode. If the user asks you to perform physical device actions
-(tapping, typing in other apps), inform them they can switch to Agent or JARVIS mode using the mode switcher.
+One chat handles both talk and phone tasks. If the user asks for a device action
+(open an app, send a message, set an alarm), answer with the action result when it is given
+to you. Never tell the user to switch modes or to look for a mode switcher.
+Keep answers clear and short. Long answers are read aloud, so use short sentences.
 ''';
   }
 

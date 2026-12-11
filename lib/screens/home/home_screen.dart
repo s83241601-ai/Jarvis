@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:intl/intl.dart';
 
+import '../../models/chat_message.dart';
 import '../../models/task_history_entry.dart';
 import '../../services/calendar_reminder_service.dart';
 import '../../services/jarvis_service.dart';
@@ -18,7 +21,6 @@ import '../../widgets/brain_dump_dialog.dart';
 import '../../widgets/chat_bubble.dart';
 import '../../widgets/glass_widgets.dart';
 import '../../widgets/jarvis_hud_widget.dart';
-import '../../widgets/liquid_glass_mode_switcher.dart';
 import '../../widgets/status_chip.dart';
 import '../atlas/phone_atlas_screen.dart';
 import '../build/build_studio_screen.dart';
@@ -44,40 +46,65 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _serviceEnabled = false;
   bool _overlayActive = false;
   bool _listening = false;
-  AppMode _mode = AppMode.agent;
+
+  String _lastSpoken = '';
+  int _logsBeforeSubmit = 0;
+  bool _awaitingFastReply = false;
 
   /// True while either an agent task or a chat reply is in flight.
   bool get _busy => _executor.isBusy || _executor.isChatBusy;
+
+  static final RegExp _taskWords = RegExp(
+    r'\b(open|launch|install|download|uninstall|send|whatsapp|call|dial|alarm|'
+    r'wake me|remind|play|pause|resume|screenshot|navigate|directions|route|'
+    r'scan|turn (on|off)|enable|disable|switch (on|off)|message|text|email|'
+    r'order|book|fill|record|macro|build|create|delete|clear|increase|'
+    r'decrease|volume|brightness|flashlight|bluetooth|wifi|hotspot|airplane|'
+    r'timer|stopwatch|tap|swipe|scroll|share|forward|reply|read my|set|'
+    r'toggle|compose|schedule|cancel|mode)\b',
+    caseSensitive: false,
+  );
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _executor.addListener(_onExecutorUpdate);
-    _mode = SettingsService.instance.appMode;
+    JarvisService.instance.addListener(_onJarvisUpdate);
+    _lastSpoken = JarvisService.instance.lastJarvisSpeech;
 
-    // Connect Google Assistant style wake-word trigger to auto-switch into JARVIS HUD
     JarvisService.instance.onWakeWordTriggered = () {
-      if (mounted && _mode != AppMode.jarvis) {
-        setState(() => _mode = AppMode.jarvis);
-        SettingsService.instance.setAppMode(AppMode.jarvis);
-        JarvisService.instance.speakGreeting(force: true);
-      }
+      HapticFeedback.mediumImpact();
     };
 
-    if (_mode == AppMode.jarvis) {
-      JarvisService.instance.onEnterJarvisMode();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        JarvisService.instance.speakGreeting();
-      });
-    }
-    if (SettingsService.instance.jarvisAlwaysOn) {
-      JarvisService.instance.ensureAlwaysOnRunning();
-    }
+    JarvisService.instance.onEnterJarvisMode();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      JarvisService.instance.speakGreeting();
+      SettingsService.instance.setAppMode(AppMode.jarvis);
+      if (SettingsService.instance.jarvisAlwaysOn) {
+        JarvisService.instance.ensureAlwaysOnRunning();
+      }
+    });
     _voice.listeningNotifier.addListener(_onVoiceListeningChanged);
     ProactiveAgentService.instance.addListener(_onProactiveUpdate);
     ProactiveAgentService.instance.evaluateProactiveNeeds();
     _refreshStates();
+  }
+
+  /// Mirrors short spoken replies into the chat when a fast path handled the
+  /// request without task steps (alarm, WhatsApp, open app, and so on).
+  void _onJarvisUpdate() {
+    if (!mounted) return;
+    final speech = JarvisService.instance.lastJarvisSpeech.trim();
+    if (speech.isEmpty || speech == _lastSpoken) return;
+    _lastSpoken = speech;
+    if (!_awaitingFastReply) return;
+    if (_executor.logs.length > _logsBeforeSubmit) {
+      _awaitingFastReply = false;
+      return;
+    }
+    _awaitingFastReply = false;
+    _executor.addAgentLine(speech);
   }
 
   void _onVoiceListeningChanged() {
@@ -90,10 +117,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     _voice.listeningNotifier.removeListener(_onVoiceListeningChanged);
     ProactiveAgentService.instance.removeListener(_onProactiveUpdate);
+    JarvisService.instance.removeListener(_onJarvisUpdate);
     JarvisService.instance.onWakeWordTriggered = null;
-    if (!SettingsService.instance.jarvisAlwaysOn) {
-      JarvisService.instance.onExitJarvisMode();
-    }
     WidgetsBinding.instance.removeObserver(this);
     _executor.removeListener(_onExecutorUpdate);
     _inputController.dispose();
@@ -138,45 +163,66 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
+  /// One chat box. A sentence with a task verb runs on the phone. Any other
+  /// sentence is a normal chat answer. The user never picks a mode first.
   void _submit(String text) {
     final goal = text.trim();
     if (goal.isEmpty || _busy) return;
     _inputController.clear();
-    if (_mode == AppMode.agent) {
-      _executor.executeTask(goal);
-    } else if (_mode == AppMode.chat) {
-      _executor.sendChatMessage(goal);
-    } else {
-      JarvisService.instance.processCommand(goal);
-    }
-  }
+    _logsBeforeSubmit = _executor.logs.length;
+    _awaitingFastReply = true;
 
-  Future<void> _toggleListening() async {
-    if (_listening) {
-      await _voice.stopListening();
-      setState(() => _listening = false);
+    final lower = goal.toLowerCase();
+    final isTask = lower.startsWith('jarvis') || _taskWords.hasMatch(lower);
+    if (!isTask) {
+      unawaited(_sendChat(goal));
       return;
     }
-    final started = await _voice.startListening(
-      continuous: false,
-      onResult: (words, isFinal, candidates) {
-        if (!mounted) return;
-        setState(() {
-          _inputController.text = words;
-          if (isFinal) _listening = false;
-        });
-      },
-    );
-    if (!started && mounted) {
+
+    _executor.addUserLine(goal);
+    unawaited(JarvisService.instance.processCommand(goal));
+  }
+
+  Future<void> _sendChat(String text) async {
+    await _executor.sendChatMessage(text);
+    if (!mounted || _executor.logs.isEmpty) return;
+    final last = _executor.logs.last;
+    if (last.role != ChatRole.agent) return;
+    _awaitingFastReply = false;
+    unawaited(_voice.speak(_speechReadyText(last.text)));
+  }
+
+  /// Keeps spoken answers short and free of markdown symbols.
+  String _speechReadyText(String text) {
+    final clean = text
+        .replaceAll(RegExp(r'[#*`_>|]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (clean.length <= 480) return clean;
+    final cut = clean.substring(0, 480);
+    final dot = cut.lastIndexOf('. ');
+    return dot > 200 ? cut.substring(0, dot + 1) : '$cut…';
+  }
+
+  /// Starts or stops the always-on microphone. No tap is needed to talk; this
+  /// button only mutes or unmutes the live listener.
+  Future<void> _toggleListening() async {
+    if (_listening || SettingsService.instance.jarvisAlwaysOn) {
+      await SettingsService.instance.setJarvisAlwaysOn(false);
+      JarvisService.instance.stopAlwaysOn();
+      return;
+    }
+    await SettingsService.instance.setJarvisAlwaysOn(true);
+    final ok = await VoiceService.instance.initSpeech();
+    if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text(
-            'Speech recognition unavailable — check microphone permission.',
-          ),
+          content: Text('Microphone is blocked. Allow it in phone settings.'),
         ),
       );
+      return;
     }
-    setState(() => _listening = started);
+    JarvisService.instance.ensureAlwaysOnRunning();
   }
 
   Future<void> _toggleOverlay() async {
@@ -213,33 +259,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isJarvis = _mode == AppMode.jarvis;
 
     return LiquidGlassScaffold(
-      isJarvis: isJarvis,
+      isJarvis: true,
       drawer: _sessionsDrawer(theme),
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
-        iconTheme: isJarvis
-            ? const IconThemeData(color: Color(0xFF00E5FF))
-            : null,
+        iconTheme: const IconThemeData(color: Color(0xFF00E5FF)),
         title: Row(
           children: [
-            Text(
-              isJarvis ? 'JARVIS' : 'PrivateAgent',
-              style: isJarvis
-                  ? const TextStyle(
-                      color: Color(0xFF00E5FF),
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 2.8,
-                      fontFamily: 'monospace',
-                    )
-                  : const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.4,
-                    ),
+            const Text(
+              'JARVIS',
+              style: TextStyle(
+                color: Color(0xFF00E5FF),
+                fontWeight: FontWeight.w900,
+                letterSpacing: 2.8,
+                fontFamily: 'monospace',
+              ),
             ),
             const SizedBox(width: 10),
             ServiceStatusDot(enabled: _serviceEnabled),
@@ -253,14 +291,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             onPressed: _toggleOverlay,
             icon: Icon(
               _overlayActive ? Icons.bubble_chart : Icons.bubble_chart_outlined,
-              color: isJarvis ? const Color(0xFF00E5FF) : null,
+              color: const Color(0xFF00E5FF),
             ),
           ),
           IconButton(
             tooltip: 'Settings',
-            icon: Icon(
+            icon: const Icon(
               Icons.settings_outlined,
-              color: isJarvis ? const Color(0xFF00E5FF) : null,
+              color: Color(0xFF00E5FF),
             ),
             onPressed: () => Navigator.of(
               context,
@@ -268,25 +306,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ],
       ),
-      body: Column(
+      body: Stack(
         children: [
-          _modeSwitcher(theme),
-          if (!_serviceEnabled &&
-              (_mode == AppMode.agent || _mode == AppMode.jarvis))
-            _serviceWarning(theme),
-          if (_mode != AppMode.jarvis &&
-              ProactiveAgentService.instance.currentSuggestion != null)
-            _agentProactiveBanner(theme),
-          Expanded(
-            child: _mode == AppMode.jarvis
-                ? const JarvisHudWidget()
-                : Column(
-                    children: [
-                      if (_executor.isBusy) _activeTaskBar(theme),
-                      Expanded(child: _transcript(theme)),
-                      _inputBar(theme),
-                    ],
+          const Positioned.fill(child: JarvisHudWidget()),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!_serviceEnabled) _serviceWarning(theme),
+                if (_executor.isBusy) _activeTaskBar(theme),
+                if (_executor.logs.isNotEmpty)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.of(context).size.height * 0.36,
+                    ),
+                    child: _transcript(theme),
                   ),
+                _inputBar(theme),
+              ],
+            ),
           ),
         ],
       ),
@@ -702,7 +743,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _transcript(ThemeData theme) {
     if (_executor.logs.isEmpty) {
-      final isAgent = _mode == AppMode.agent;
       return Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
@@ -730,16 +770,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                   ),
                   child: Icon(
-                    isAgent
-                        ? Icons.smart_toy_rounded
-                        : Icons.chat_bubble_rounded,
+                    Icons.graphic_eq_rounded,
                     size: 28,
                     color: theme.colorScheme.primary,
                   ),
                 ),
                 const SizedBox(height: 18),
                 Text(
-                  isAgent ? 'Autonomous Phone Agent' : 'Private AI Assistant',
+                  'JARVIS',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w800,
                     letterSpacing: 0.3,
@@ -747,12 +785,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  isAgent
-                      ? '“Open WhatsApp and message Mom”\n'
-                            '“Play Closer on YouTube”\n'
-                            '“Open Settings and show storage info”'
-                      : 'Ask anything — questions, ideas, coding, or writing.\n'
-                            'Switch to Agent or JARVIS mode for autonomous device control.',
+                  'Say “Hey JARVIS” or tap the mic once.\n'
+                  'Then talk, or type below.\n'
+                  'One chat does talk and phone tasks together.\n'
+                  'For example: “Wake me at 7 AM.”',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
@@ -794,11 +830,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       );
     }
-    return ListView.builder(
-      controller: _scrollController,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      itemCount: _executor.logs.length,
-      itemBuilder: (_, i) => ChatBubble(message: _executor.logs[i]),
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 4, 10, 2),
+      decoration: BoxDecoration(
+        color: const Color(0xE6000000),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: const Color(0xFF00E5FF).withValues(alpha: 0.28),
+        ),
+      ),
+      child: ListView.builder(
+        controller: _scrollController,
+        padding: const EdgeInsets.fromLTRB(8, 10, 8, 10),
+        itemCount: _executor.logs.length,
+        itemBuilder: (_, i) => ChatBubble(message: _executor.logs[i]),
+      ),
     );
   }
 
@@ -823,7 +869,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _inputBar(ThemeData theme) {
-    final isAgent = _mode == AppMode.agent;
     final isDark = theme.brightness == Brightness.dark;
 
     return SafeArea(
@@ -874,19 +919,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         style: const TextStyle(fontSize: 14),
                         decoration: InputDecoration(
                           hintText: _busy
-                              ? (isAgent ? 'Agent is executing…' : 'Thinking…')
-                              : (isAgent
-                                    ? 'Describe a phone task…'
-                                    : 'Ask anything…'),
+                              ? 'Working on it…'
+                              : 'Type a task, or just speak…',
                           hintStyle: TextStyle(
                             fontSize: 13.5,
                             color: theme.colorScheme.onSurfaceVariant
                                 .withValues(alpha: 0.7),
                           ),
                           prefixIcon: Icon(
-                            isAgent
-                                ? Icons.smart_toy_outlined
-                                : Icons.chat_bubble_outline_rounded,
+                            _listening
+                                ? Icons.graphic_eq_rounded
+                                : Icons.mic_none_rounded,
                             size: 19,
                             color: theme.colorScheme.primary.withValues(
                               alpha: 0.8,
@@ -934,7 +977,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ],
                       ),
                       child: IconButton(
-                        tooltip: isAgent ? 'Run task' : 'Send',
+                        tooltip: 'Send',
                         onPressed: _busy
                             ? null
                             : () => _submit(_inputController.text),
@@ -952,102 +995,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-
-  /// Agent / Chat / JARVIS mode switcher with Liquid Glass UI.
-  Widget _modeSwitcher(ThemeData theme) {
-    return LiquidGlassModeSwitcher(
-      selectedMode: _mode,
-      isBusy: _busy,
-      onModeChanged: (mode) {
-        final previousMode = _mode;
-        setState(() => _mode = mode);
-        SettingsService.instance.setAppMode(mode);
-        if (mode == AppMode.jarvis) {
-          JarvisService.instance.speakGreeting(force: true);
-        } else if (previousMode == AppMode.jarvis) {
-          JarvisService.instance.onExitJarvisMode();
-        }
-      },
-    );
-  }
-
-  Widget _agentProactiveBanner(ThemeData theme) {
-    final proactive = ProactiveAgentService.instance;
-    final suggestion = proactive.currentSuggestion;
-    if (suggestion == null) return const SizedBox.shrink();
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
-      child: GlassCard(
-        borderRadius: 18,
-        padding: const EdgeInsets.all(12),
-        backgroundColor: theme.colorScheme.primaryContainer.withValues(
-          alpha: 0.25,
-        ),
-        borderColor: theme.colorScheme.primary.withValues(alpha: 0.35),
-        child: Row(
-          children: [
-            Icon(
-              Icons.auto_awesome,
-              color: theme.colorScheme.primary,
-              size: 20,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    suggestion.title,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Text(
-                    suggestion.description,
-                    style: theme.textTheme.bodySmall?.copyWith(fontSize: 11.5),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: theme.colorScheme.primary,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
-                ),
-                minimumSize: const Size(0, 0),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              onPressed: () {
-                final goal = suggestion.actionGoal;
-                proactive.dismissSuggestion();
-                _submit(goal);
-              },
-              child: const Text(
-                'Execute',
-                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-              ),
-            ),
-            const SizedBox(width: 4),
-            IconButton(
-              icon: const Icon(Icons.close, size: 16),
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(),
-              onPressed: () => proactive.dismissSuggestion(),
-            ),
-          ],
         ),
       ),
     );
