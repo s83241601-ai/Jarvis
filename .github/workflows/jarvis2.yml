@@ -71,10 +71,23 @@ jobs:
 
       - name: Build release APK
         run: |
+          set -o pipefail
           flutter build apk \
             --release \
             --build-name="${{ steps.version.outputs.name }}.${{ github.run_number }}" \
-            --build-number="${{ github.run_number }}"
+            --build-number="${{ github.run_number }}" \
+            2>&1 | tee build.log
+
+      - name: Publish build log when the build fails
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-log-b${{ github.run_number }}
+          name: Build log for failed run b${{ github.run_number }}
+          body: The APK build failed. This release holds the full log.
+          files: build.log
+          draft: false
+          prerelease: true
 
       - name: Rename APK
         run: |
