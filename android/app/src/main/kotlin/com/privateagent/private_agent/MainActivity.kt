@@ -1468,9 +1468,9 @@ class MainActivity : FlutterActivity() {
                             "auto_rotate" -> Settings.ACTION_DISPLAY_SETTINGS
                             "sound" -> Settings.ACTION_SOUND_SETTINGS
                             "do_not_disturb" -> "android.settings.ZEN_MODE_SETTINGS"
-                            "notifications" -> Settings.ACTION_NOTIFICATION_SETTINGS
-                            "app_notifications" -> Settings.ACTION_NOTIFICATION_SETTINGS
-                            "battery" -> Settings.ACTION_POWER_USAGE_SUMMARY
+                            "notifications" -> "android.settings.NOTIFICATION_SETTINGS"
+                            "app_notifications" -> "android.settings.NOTIFICATION_SETTINGS"
+                            "battery" -> "android.intent.action.POWER_USAGE_SUMMARY"
                             "battery_saver" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
                             "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
                             "apps" -> Settings.ACTION_APPLICATION_SETTINGS
@@ -1480,7 +1480,7 @@ class MainActivity : FlutterActivity() {
                             "privacy" -> "android.settings.PRIVACY_SETTINGS"
                             "permissions" -> "android.settings.PRIVACY_SETTINGS"
                             "security" -> Settings.ACTION_SECURITY_SETTINGS
-                            "device_admin" -> Settings.ACTION_DEVICE_ADMIN_SETTINGS
+                            "device_admin" -> "android.settings.DEVICE_ADMIN_SETTINGS"
                             "unknown_sources" -> "android.settings.MANAGE_UNKNOWN_APP_SOURCES"
                             "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
                             "captioning" -> Settings.ACTION_CAPTIONING_SETTINGS
@@ -1491,7 +1491,7 @@ class MainActivity : FlutterActivity() {
                             "keyboard" -> Settings.ACTION_INPUT_METHOD_SETTINGS
                             "date_time" -> Settings.ACTION_DATE_SETTINGS
                             "accounts" -> Settings.ACTION_SYNC_SETTINGS
-                            "system_update" -> Settings.ACTION_SYSTEM_UPDATE_SETTINGS
+                            "system_update" -> "android.settings.SYSTEM_UPDATE_SETTINGS"
                             "developer" -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
                             "cast" -> "android.settings.CAST_SETTINGS"
                             "nfc" -> Settings.ACTION_NFC_SETTINGS
@@ -1687,8 +1687,9 @@ class MainActivity : FlutterActivity() {
                             val link = active?.let { cm.getLinkProperties(it) }
                             val proxy = try {
                                 val p = cm.defaultProxy
-                                if (p == null || p == android.net.Proxy.NO_PROXY) ""
-                                else "${p.type} ${p.host}:${p.port}"
+                                val host = p?.host ?: ""
+                                if (p == null || host.isEmpty()) ""
+                                else "$host:${p.port}"
                             } catch (e: Exception) { "" }
                             val privateDns = try {
                                 Settings.Global.getString(
