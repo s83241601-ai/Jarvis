@@ -39,6 +39,7 @@ import 'inbox_service.dart';
 import 'jarvis_tools_service.dart';
 import 'macro_recorder_service.dart';
 import 'message_drafting_service.dart';
+import 'life_assistant_service.dart';
 import 'messaging_service.dart';
 import 'multi_task_service.dart';
 import 'network_audit_service.dart';
@@ -1068,6 +1069,10 @@ class JarvisService extends ChangeNotifier {
         return;
       }
     }
+
+    // 3a-3. Everyday voice jobs: food, travel, shopping, bills and email.
+    // One local reader decides them, so no AI call runs first.
+    if (await _runLifeAssistant(trimmed)) return;
 
     // 3b. Hermes Self-Evolution triggers
     if (lower == 'self evolve' ||
@@ -3477,6 +3482,68 @@ Mastering the boundless road.
     );
 
     // Follow-up hands-free continuous listening
+    await _startFollowUpListening();
+  }
+
+  /// Runs one everyday voice job. Returns true when JARVIS handled it.
+  ///
+  /// It asks for a missing detail first, then opens the app with the search
+  /// text ready. Orders, seats and payments stay with the user.
+  Future<bool> _runLifeAssistant(String command) async {
+    final life = LifeAssistantService.instance;
+
+    if (life.hasPending) {
+      final followUp = await life.takeFollowUp(command);
+      if (followUp != null) {
+        await _speakLifeReply(command, followUp, 'LIFE // READY');
+        return true;
+      }
+    }
+
+    final prefReply = await life.handlePreference(command);
+    if (prefReply != null) {
+      await _speakLifeReply(command, prefReply, 'PREFERENCES SAVED');
+      return true;
+    }
+
+    if (!LifeAssistantService.looksLikeRequest(command)) return false;
+    final request = await life.parseRequest(command);
+    if (request == null) return false;
+
+    if (request.missing != null) {
+      life.setPending(request);
+      await _speakLifeReply(command, request.question, 'LIFE // ONE MORE DETAIL');
+      return true;
+    }
+
+    _lastJarvisSpeech = request.ack;
+    _phase = JarvisPhase.executing;
+    _statusMessage = 'LIFE // WORKING';
+    notifyListeners();
+    final ackFuture = _voice.speak(request.ack);
+
+    final outcome = await life.run(request);
+    await ackFuture;
+    await _speakLifeReply(
+      command,
+      outcome.message,
+      outcome.done ? 'LIFE // READY' : 'LIFE // NEEDS YOUR HELP',
+    );
+    return true;
+  }
+
+  /// Says one life-assistant line, then listens for the next command.
+  Future<void> _speakLifeReply(
+    String said,
+    String reply,
+    String status,
+  ) async {
+    _lastJarvisSpeech = reply;
+    _phase = JarvisPhase.speaking;
+    _statusMessage = status;
+    notifyListeners();
+    await _voice.speak(reply);
+    unawaited(ConversationalMemoryService.instance.recordTurn(said, reply));
     await _startFollowUpListening();
   }
 
