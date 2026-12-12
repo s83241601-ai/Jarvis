@@ -68,9 +68,14 @@ jobs:
           RAW=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')
           NAME=${RAW%%+*}
           CODE=${RAW##*+}
+          # Android refuses to install a package whose versionCode is lower
+          # than the installed one, so the pubspec code is the high part and
+          # the run number only makes each build unique and growing.
+          BUILD_CODE=$(( CODE * 1000 + GITHUB_RUN_NUMBER ))
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
-          echo "Building version $NAME ($CODE)"
+          echo "build_code=$BUILD_CODE" >> "$GITHUB_OUTPUT"
+          echo "Building version $NAME ($CODE), version code $BUILD_CODE"
 
       - name: Build release APK
         run: |
@@ -80,7 +85,7 @@ jobs:
             if flutter build apk \
               --release \
               --build-name="${{ steps.version.outputs.name }}.${{ github.run_number }}" \
-              --build-number="${{ github.run_number }}" \
+              --build-number="${{ steps.version.outputs.build_code }}" \
               2>&1 | tee build.log; then
               exit 0
             fi

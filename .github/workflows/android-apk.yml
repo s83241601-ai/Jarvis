@@ -30,7 +30,15 @@ jobs:
         run: flutter pub get
 
       - name: Build APK
-        run: flutter build apk --release
+        run: |
+          RAW=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')
+          NAME=${RAW%%+*}
+          CODE=${RAW##*+}
+          # Keep the versionCode growing across runs so Android can install
+          # this APK over an older JARVIS build.
+          flutter build apk --release \
+            --build-name="$NAME.$GITHUB_RUN_NUMBER" \
+            --build-number="$(( CODE * 1000 + GITHUB_RUN_NUMBER ))"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
