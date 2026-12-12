@@ -125,6 +125,13 @@ void main() {
     final settings = SettingsService.instance;
     await settings.init();
 
+    // Use a tall view so every settings control sits inside the screen and
+    // taps land on the widget, not on empty space below the scroll view.
+    tester.view.physicalSize = const Size(1080, 4000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
     await tester.pumpAndSettle();
 
