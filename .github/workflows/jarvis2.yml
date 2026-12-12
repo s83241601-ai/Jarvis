@@ -124,22 +124,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Attach APK to a GitHub Release
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.version.outputs.name }}-b${{ github.run_number }}
-          name: JARVIS ${{ steps.version.outputs.name }} (build ${{ github.run_number }})
-          body: |
-            Installable Android APK, built from ${{ github.sha }}.
-
-            New in this build: Gemini brain with automatic newest-model
-            detection, OpenRouter backup, encrypted API keys, Build Studio full
-            auto handoff, and AI app handoff for image and video requests.
-
-            Install: download the APK below, open it on the phone, and allow
-            "Install unknown apps" if Android asks.
-          files: dist/*.apk
-          fail_on_unmatched_files: true
-          draft: false
-          prerelease: false
+      # No GitHub Release here on purpose. jarvis3.yml is the single workflow
+      # that publishes installable APKs. Two workflows that publish the same
+      # package name can give the phone an APK with a lower versionCode, and
+      # Android then refuses the install.
