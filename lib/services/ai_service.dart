@@ -877,7 +877,9 @@ Keep answers clear and short. Long answers are read aloud, so use short sentence
             : '$systemPrompt\n\nGOAL: $goal\n\nCURRENT SCREEN:\n$screenDescription',
       },
     ];
-    return _postChatCompletion(messages, settings);
+    // An action reply is one short JSON object. A small budget makes the
+    // answer come back sooner on every automation step.
+    return _postChatCompletion(messages, settings, maxTokens: 400);
   }
 
   /// One plain conversational round trip (Chat mode).
@@ -1493,8 +1495,13 @@ The user is viewing an article or screen on their device and requested an execut
   /// JARVIS usable through quota errors and provider outages.
   Future<String> _postChatCompletion(
     List<Map<String, dynamic>> messages,
-    SettingsService settings,
-  ) async {
+    SettingsService settings, {
+    int? maxTokens,
+    double? temperature,
+  }) async {
+    // A caller with a short answer (an action step) passes a small budget.
+    final tokens = maxTokens ?? settings.maxTokens;
+    final heat = temperature ?? settings.temperature;
     // Keep Gemini on the newest model the key can use. Cached for 12 hours,
     // so this is free on almost every call.
     if (settings.provider == 'gemini') {
@@ -1507,8 +1514,8 @@ The user is viewing an article or screen on their device and requested an execut
         apiKey: settings.apiKey,
         model: settings.model,
         provider: settings.provider,
-        maxTokens: settings.maxTokens,
-        temperature: settings.temperature,
+        maxTokens: tokens,
+        temperature: heat,
       );
     } on AiException catch (primaryError) {
       // Gemini renamed or retired the model: find the newest one and retry,
@@ -1526,8 +1533,8 @@ The user is viewing an article or screen on their device and requested an execut
               apiKey: settings.apiKey,
               model: settings.model,
               provider: settings.provider,
-              maxTokens: settings.maxTokens,
-              temperature: settings.temperature,
+              maxTokens: tokens,
+              temperature: heat,
             );
           } on AiException catch (retryError) {
             if (!settings.hasBackupProvider) rethrow;
@@ -1544,8 +1551,8 @@ The user is viewing an article or screen on their device and requested an execut
           apiKey: settings.backupApiKey,
           model: settings.backupModel,
           provider: settings.backupProvider,
-          maxTokens: settings.maxTokens,
-          temperature: settings.temperature,
+          maxTokens: tokens,
+          temperature: heat,
         );
       } catch (backupError) {
         throw AiException(

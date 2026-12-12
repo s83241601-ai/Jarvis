@@ -50,6 +50,7 @@ import 'phone_storage_service.dart';
 import 'sentinel_service.dart';
 import 'polyglot_diplomat_service.dart';
 import 'proactive_agent_service.dart';
+import 'ride_booking_service.dart';
 import 'routine_automation_service.dart';
 import 'screen_automation_service.dart';
 import 'security_alert_service.dart';
@@ -2547,15 +2548,58 @@ Mastering the boundless road.
       return;
     }
 
+    // 11c. Cab booking fast path. Opens the app and types the drop location
+    // with no AI round trip, so the app never sits on an empty box.
+    if (RideBookingService.looksLikeRideRequest(trimmed) &&
+        !RideBookingService.isAppOnlyRequest(trimmed)) {
+      await _bookRide(trimmed);
+      return;
+    }
+
+    // 11d. Fast app launch. "Open WhatsApp" needs no AI planning.
+    final openAppName = _parseOpenAppRequest(trimmed);
+    if (openAppName != null) {
+      final launched = await AppLauncherService.instance.launch(openAppName);
+      if (launched != null) {
+        final reply = 'Opening $launched, sir.';
+        _lastJarvisSpeech = reply;
+        _phase = JarvisPhase.executing;
+        _statusMessage = 'APP LAUNCH // ${launched.toUpperCase()}';
+        notifyListeners();
+        await _voice.speak(reply);
+        unawaited(
+          ConversationalMemoryService.instance.recordTurn(trimmed, reply),
+        );
+        await _startFollowUpListening();
+        return;
+      }
+    }
+
+    // 11e. Plain talk fast path. One streaming call answers the message, so
+    // there is no separate intent call before the reply.
+    if (!_needsDeviceAction(lower)) {
+      await _answerChatFast(trimmed);
+      return;
+    }
+
     // 12. Full AI Intent Interpretation via AiService
     JarvisIntent intent;
-    try {
-      intent = await _ai.interpretJarvisCommand(
-        speech: trimmed,
-        history: _dialogHistory,
-      );
-    } catch (_) {
-      intent = JarvisIntent.fallback(trimmed);
+    final localIntent = JarvisIntent.fallback(trimmed);
+    if (localIntent.type == JarvisIntentType.system ||
+        localIntent.type == JarvisIntentType.torch ||
+        localIntent.type == JarvisIntentType.vision ||
+        localIntent.type == JarvisIntentType.navigation) {
+      // A local rule already knows the job. Skip the network call.
+      intent = localIntent;
+    } else {
+      try {
+        intent = await _ai.interpretJarvisCommand(
+          speech: trimmed,
+          history: _dialogHistory,
+        );
+      } catch (_) {
+        intent = localIntent;
+      }
     }
 
     // Save short-term dialog context
@@ -3358,13 +3402,15 @@ Mastering the boundless road.
         _statusMessage = 'PROTOCOL ENGAGED // $goal'.toUpperCase();
         notifyListeners();
 
-        // 1. Speak acknowledgment completely
-        await _voice.speak(ack);
+        // 1. Start the acknowledgment and the task together. The task no
+        //    longer waits for the voice to finish.
+        final ackFuture = _voice.speak(ack);
 
         // 2. Execute automation task on device
         _phase = JarvisPhase.executing;
         notifyListeners();
         final status = await _executor.executeTask(goal);
+        await ackFuture;
 
         // 3. Deliver completion with caring follow-up
         _phase = JarvisPhase.speaking;
@@ -3389,22 +3435,6 @@ Mastering the boundless road.
           _statusMessage = 'PROTOCOL FAILED // ASKING ANOTHER AI';
           notifyListeners();
           await _voice.speak(failedSpeech);
-
-          // A second AI can often name the fix for a stuck screen task.
-          final advice = await AiToolkitService.instance.askHelp(
-            'An Android screen automation task failed. Goal: $goal. '
-            'What should be checked or done differently?',
-          );
-          final shortAdvice = advice.length > 420
-              ? '${advice.substring(0, 420)}…'
-              : advice;
-          final adviceSpeech =
-              'Another AI suggests the following, sir. '
-              '$shortAdvice';
-          _lastJarvisSpeech = '$failedSpeech $adviceSpeech';
-          _statusMessage = 'SECOND OPINION RECEIVED';
-          notifyListeners();
-          await _voice.speak(adviceSpeech);
         }
         break;
 
@@ -3447,6 +3477,144 @@ Mastering the boundless road.
     );
 
     // Follow-up hands-free continuous listening
+    await _startFollowUpListening();
+  }
+
+  /// Cab fast path: speaks at once, then opens the app and types the place.
+  Future<void> _bookRide(String command) async {
+    final destination = RideBookingService.extractDestination(command);
+    final appHint = RideBookingService.extractApp(command);
+    final ack = destination != null
+        ? 'Booking a cab to $destination, sir. Opening the app now.'
+        : 'Opening the cab app, sir.';
+    _lastJarvisSpeech = ack;
+    _phase = JarvisPhase.speaking;
+    _statusMessage = 'CAB // OPENING APP';
+    notifyListeners();
+    final ackFuture = _voice.speak(ack);
+
+    _phase = JarvisPhase.executing;
+    _statusMessage = 'CAB // SETTING DROP LOCATION';
+    notifyListeners();
+    final outcome = await RideBookingService.instance.book(
+      request: command,
+      appName: appHint,
+      destination: destination,
+    );
+
+    _lastJarvisSpeech = outcome.message;
+    _phase = JarvisPhase.speaking;
+    _statusMessage = outcome.destinationSet
+        ? 'CAB // DROP LOCATION SET'
+        : 'CAB // NEEDS YOUR HELP';
+    notifyListeners();
+    await ackFuture;
+    await _voice.speak(outcome.message);
+    unawaited(
+      ConversationalMemoryService.instance.recordTurn(command, outcome.message),
+    );
+    await _startFollowUpListening();
+  }
+
+  /// True when the sentence asks for a device job or live data, not plain talk.
+  static final RegExp _actionWord = RegExp(
+    r'\b(?:open|launch|start|send|text|message|whatsapp|telegram|book|call|dial|'
+    r'order|buy|play|pause|skip|install|download|search|google|remind|reminder|'
+    r'alarm|wake me|timer|volume|mute|unmute|brightness|torch|flashlight|'
+    r'screenshot|navigate|navigation|directions|route|battery|note|notes|todo|'
+    r'calendar|meeting|email|mail|translate|scan|light|lamp|record|macro|sentry|'
+    r'game|build|weather|news|traffic|commute|cab|taxi|uber|ola|rapido|ride|auto|'
+    r'charge|charging|turn on|turn off)\b',
+    caseSensitive: false,
+  );
+
+  bool _needsDeviceAction(String lower) => _actionWord.hasMatch(lower);
+
+  /// Reads "open WhatsApp", "launch Spotify", "start the camera".
+  /// Returns null when the sentence is more than a simple app launch.
+  String? _parseOpenAppRequest(String command) {
+    final t = command
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[.!?]+$'), '')
+        .trim();
+    final match = RegExp(
+      r'^(?:open|launch|start)\s+(?:the\s+)?(.+)$',
+    ).firstMatch(t);
+    if (match == null) return null;
+    var name = match.group(1)!.trim().replaceAll(RegExp(r'\s+app$'), '').trim();
+    if (name.isEmpty || name.length > 28) return null;
+    if (RegExp(r'\b(?:and|then|in|on|with|to|for|from|my|me)\b').hasMatch(name)) {
+      return null;
+    }
+    // Settings pages, alarms and timers need the agent loop, not a plain
+    // app launch.
+    if (RegExp(
+      r'\b(?:settings?|wifi|wi-fi|bluetooth|airplane|hotspot|timer|alarm|reminder)\b',
+    ).hasMatch(name)) {
+      return null;
+    }
+    return name;
+  }
+
+  /// One streaming call for plain conversation. No intent call runs first,
+  /// so the first words appear on screen at once.
+  Future<void> _answerChatFast(String command) async {
+    _phase = JarvisPhase.thinking;
+    _statusMessage = 'COMPUTING // NEURAL CORE';
+    notifyListeners();
+
+    final buffer = StringBuffer();
+    try {
+      await for (final token in _ai.chatStream(
+        message: command,
+        history: _dialogHistory,
+      )) {
+        buffer.write(token);
+        _lastJarvisSpeech = buffer.toString();
+        _phase = JarvisPhase.speaking;
+        _statusMessage = 'STREAMING RESPONSE';
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('[JarvisService] Fast chat stream failed: $e');
+    }
+
+    var reply = buffer.toString().trim();
+    if (reply.isEmpty) {
+      _phase = JarvisPhase.thinking;
+      _statusMessage = 'NEURAL CORE BUSY // ASKING ANOTHER AI';
+      notifyListeners();
+      try {
+        reply = await _ai.chat(message: command, history: _dialogHistory);
+      } catch (e) {
+        try {
+          reply = await AiToolkitService.instance.askHelp(command);
+        } catch (_) {
+          reply =
+              'My link to the AI core failed, sir. Check the network and the '
+              'API key, then ask me again.';
+        }
+      }
+    }
+    if (reply.isEmpty) {
+      reply = 'I have no answer for that yet, sir. Ask me again.';
+    }
+
+    _dialogHistory.add({'role': 'user', 'content': command});
+    _dialogHistory.add({'role': 'assistant', 'content': reply});
+    if (_dialogHistory.length > 10) {
+      _dialogHistory.removeRange(0, 2);
+    }
+
+    _lastJarvisSpeech = reply;
+    _phase = JarvisPhase.speaking;
+    _statusMessage = 'VOCAL RESPONSE COMPLETE';
+    notifyListeners();
+    await _voice.speak(reply);
+    unawaited(
+      ConversationalMemoryService.instance.recordTurn(command, reply),
+    );
     await _startFollowUpListening();
   }
 
