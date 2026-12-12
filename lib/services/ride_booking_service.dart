@@ -211,10 +211,17 @@ class RideBookingService {
     return null;
   }
 
-  static final RegExp _fieldHint = RegExp(
+  /// Labels that mark the drop-location box.
+  static final RegExp _dropHint = RegExp(
     r'where\s*(?:to|are you going|would you like to go)|where can we take you|'
     r'drop|destination|going to|enter.*(?:location|place|address)|'
-    r'search.*(?:place|location|address)|pickup|pick.?up',
+    r'search.*(?:place|location|address)',
+    caseSensitive: false,
+  );
+
+  /// Labels that mark the pick-up box, which must never get the drop place.
+  static final RegExp _pickupHint = RegExp(
+    r'pick.?up|current location|start location|where from',
     caseSensitive: false,
   );
 
@@ -222,48 +229,58 @@ class RideBookingService {
   Future<bool> _typeDestination(String place) async {
     for (var attempt = 0; attempt < 4; attempt++) {
       final nodes = await _automation.dumpScreen();
-      final field = _findField(nodes);
+      final field = findDropField(nodes);
       if (field != null) {
         await _automation.clickNode(field);
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        try {
-          await Clipboard.setData(ClipboardData(text: place));
-        } catch (_) {}
-        if (await _automation.pasteClipboard()) return true;
-        if (await _automation.typeText(place)) return true;
-        // The box may need a second tap after it gains focus.
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-        if (await _automation.typeText(place)) return true;
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        if (field.isEditable && await _typeInto(place)) return true;
+        // A tap on a "Where to?" button opens the search screen. The next
+        // pass looks for the text box on that screen.
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 900));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 900));
     }
     return false;
   }
 
-  /// The best drop-location input on the screen.
-  ScreenNode? _findField(List<ScreenNode> nodes) {
-    if (nodes.isEmpty) return null;
+  /// Types [place] into the focused box. Paste first, then key events.
+  Future<bool> _typeInto(String place) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: place));
+    } catch (_) {}
+    if (await _automation.pasteClipboard()) return true;
+    if (await _automation.typeText(place)) return true;
+    // The box may need a moment after it gains focus.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    return _automation.typeText(place);
+  }
 
-    // 1. An editable box always wins.
+  /// The best drop-location input on the screen, or null.
+  ///
+  /// A labelled drop box beats an unlabelled one, and the pick-up box is
+  /// skipped so the drop place is never typed there.
+  @visibleForTesting
+  static ScreenNode? findDropField(List<ScreenNode> nodes) {
+    ScreenNode? best;
+    var bestScore = 0;
     for (final n in nodes) {
-      if (!n.isEditable || !n.isEnabled) continue;
-      if (!n.hasLabel || _fieldHint.hasMatch(n.label)) return n;
-    }
-    for (final n in nodes) {
-      if (n.isEditable && n.isEnabled) return n;
-    }
-
-    // 2. A clickable label that reads like the drop box.
-    for (final n in nodes) {
-      if (!n.isEnabled || !n.hasLabel) continue;
-      if ((n.isClickable || n.isInteractive) && _fieldHint.hasMatch(n.label)) {
-        return n;
+      if (!n.isEnabled || !n.isInteractive) continue;
+      final label = n.label;
+      final isDrop = label.isNotEmpty && _dropHint.hasMatch(label);
+      var score = 0;
+      if (isDrop) score += 10;
+      if (!isDrop && label.isNotEmpty && _pickupHint.hasMatch(label)) score -= 10;
+      if (n.isEditable) score += 4;
+      if (n.isClickable) score += 1;
+      // An unlabelled box is only a last resort.
+      if (label.isEmpty) score -= 3;
+      if (score > bestScore) {
+        bestScore = score;
+        best = n;
       }
     }
-    for (final n in nodes) {
-      if (n.isEnabled && n.hasLabel && _fieldHint.hasMatch(n.label)) return n;
-    }
-    return null;
+    return best;
   }
 
   /// Taps the first suggestion that contains the place.
