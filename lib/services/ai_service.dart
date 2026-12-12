@@ -24,6 +24,39 @@ class AiException implements Exception {
       statusCode == null ? message : 'HTTP $statusCode: $message';
 }
 
+/// Removes API keys and key-like tokens from text that can reach the screen,
+/// the spoken reply or a log. A key must never leave the encrypted store.
+String scrubSecrets(String text) {
+  var out = text;
+  out = out.replaceAll(RegExp(r'AIza[0-9A-Za-z_\-]{10,}'), '[key hidden]');
+  out = out.replaceAll(RegExp(r'sk-[0-9A-Za-z_\-]{10,}'), '[key hidden]');
+  out = out.replaceAll(
+    RegExp(
+      r'(api[_\-]?key|key|token|authorization)(\s*[=:]\s*)([^\s"&,}]+)',
+      caseSensitive: false,
+    ),
+    r'$1$2[key hidden]',
+  );
+  return out;
+}
+
+/// Result of one real AI connection test.
+class AiCheckResult {
+  final bool ok;
+  final String provider;
+  final String model;
+  final int latencyMs;
+  final String detail;
+
+  const AiCheckResult({
+    required this.ok,
+    required this.provider,
+    required this.model,
+    required this.latencyMs,
+    required this.detail,
+  });
+}
+
 /// Structured intent classification result for JARVIS mode.
 enum JarvisIntentType {
   chat,
@@ -762,6 +795,20 @@ class AiService {
 
   final http.Client _client = http.Client();
 
+  /// Time limit for one chat request. A stuck request fails over faster.
+  Duration chatTimeout = const Duration(seconds: 30);
+
+  /// The last real failure, without a key. Null when the last call worked.
+  String? lastError;
+
+  /// Set when a backup provider answered instead of the main one.
+  String? lastFallbackNote;
+
+  static String _short(String text, [int max = 120]) {
+    final oneLine = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return oneLine.length <= max ? oneLine : '${oneLine.substring(0, max)}…';
+  }
+
   /// True for local backends (Ollama etc.) that accept any/empty API key.
   bool get _isLocalBackend {
     final settings = SettingsService.instance;
@@ -879,14 +926,24 @@ Keep answers clear and short. Long answers are read aloud, so use short sentence
     ];
     // An action reply is one short JSON object. A small budget makes the
     // answer come back sooner on every automation step.
-    return _postChatCompletion(messages, settings, maxTokens: 400);
+    return _postChatCompletion(
+      messages,
+      settings,
+      maxTokens: 400,
+      timeout: const Duration(seconds: 20),
+    );
   }
 
   /// One plain conversational round trip (Chat mode).
+  /// Set [backupOnly] to skip the main provider, for a stream that already
+  /// failed on it.
   Future<String> chat({
     required String message,
     List<Map<String, String>> history = const [],
+    bool backupOnly = false,
   }) {
+    lastError = null;
+    lastFallbackNote = null;
     final settings = SettingsService.instance;
     final systemPrompt = buildChatSystemPrompt(message);
     final messages = <Map<String, String>>[
@@ -899,7 +956,12 @@ Keep answers clear and short. Long answers are read aloud, so use short sentence
             : '$systemPrompt\n\n$message',
       },
     ];
-    return _postChatCompletion(messages, settings);
+    return _postChatCompletion(
+      messages,
+      settings,
+      timeout: chatTimeout,
+      backupOnly: backupOnly,
+    );
   }
 
   /// Direct prompt generation utility for autonomous subsystem modules.
@@ -974,6 +1036,8 @@ Keep answers clear and short. Long answers are read aloud, so use short sentence
     required String message,
     List<Map<String, String>> history = const [],
   }) async* {
+    lastError = null;
+    lastFallbackNote = null;
     final settings = SettingsService.instance;
     final systemPrompt = buildChatSystemPrompt(message);
     final messages = <Map<String, String>>[
@@ -1029,30 +1093,38 @@ Keep answers clear and short. Long answers are read aloud, so use short sentence
 
     http.StreamedResponse res;
     try {
-      res = await _client.send(request).timeout(const Duration(seconds: 45));
-    } catch (_) {
-      // If streaming connection fails, seamlessly fallback to non-streaming
-      final fallback = await chat(message: message, history: history);
-      yield fallback;
+      res = await _client.send(request).timeout(chatTimeout);
+    } catch (e) {
+      // The stream did not start. One plain request answers instead.
+      debugPrint('[AiService] Stream start failed: $e');
+      yield await chat(message: message, history: history);
       return;
     }
 
     if (res.statusCode != 200) {
       final resBody = await res.stream.bytesToString();
-      if (settings.hasBackupProvider) {
-        // Seamless switch: get the full answer from the normal path, which
-        // retries and then uses the backup provider.
-        debugPrint('[AiService] Stream failed, switching to backup.');
-        yield await chat(message: message, history: history);
-        return;
-      }
-      final snippet = resBody.length > 300
-          ? '${resBody.substring(0, 300)}…'
-          : resBody;
-      throw AiException(
+      final snippet = scrubSecrets(
+        resBody.length > 300 ? '${resBody.substring(0, 300)}…' : resBody,
+      );
+      final error = AiException(
         friendlyError(res.statusCode, snippet),
         statusCode: res.statusCode,
       );
+      lastError = error.message;
+      if (settings.hasBackupProvider) {
+        // Report the switch, then ask the backup only. The main provider just
+        // failed, so a second try on it would only add delay.
+        debugPrint('[AiService] Stream failed, switching to backup.');
+        final answer = await chat(
+          message: message,
+          history: history,
+          backupOnly: true,
+        );
+        lastFallbackNote = _short(error.message);
+        yield answer;
+        return;
+      }
+      throw error;
     }
 
     String buffer = '';
@@ -1489,6 +1561,49 @@ The user is viewing an article or screen on their device and requested an execut
     }
   }
 
+  /// Sends one tiny real request and reports the exact result.
+  /// It hides no failure and changes no setting.
+  Future<AiCheckResult> testConnection() async {
+    final settings = SettingsService.instance;
+    lastError = null;
+    lastFallbackNote = null;
+    final started = DateTime.now();
+    final messages = <Map<String, dynamic>>[
+      {'role': 'user', 'content': 'Reply with the single word: OK'},
+    ];
+    try {
+      final reply = await _postChatOnce(
+        messages,
+        baseUrl: settings.baseUrl,
+        apiKey: settings.apiKey,
+        model: settings.model,
+        provider: settings.provider,
+        maxTokens: 16,
+        temperature: 0,
+        timeout: const Duration(seconds: 15),
+      );
+      final ms = DateTime.now().difference(started).inMilliseconds;
+      return AiCheckResult(
+        ok: true,
+        provider: settings.provider,
+        model: settings.model,
+        latencyMs: ms,
+        detail:
+            '${settings.provider} answered in $ms ms with model '
+            '${settings.model}. Reply: ${_short(reply.trim(), 40)}',
+      );
+    } on AiException catch (e) {
+      lastError = e.message;
+      return AiCheckResult(
+        ok: false,
+        provider: settings.provider,
+        model: settings.model,
+        latencyMs: DateTime.now().difference(started).inMilliseconds,
+        detail: 'The main AI failed. ${e.message}',
+      );
+    }
+  }
+
   /// Shared request/response plumbing for [complete], [chat], and
   /// [completeMultimodal]. If the main provider fails and a backup provider is
   /// configured, the request is retried once on the backup provider. This keeps
@@ -1498,69 +1613,120 @@ The user is viewing an article or screen on their device and requested an execut
     SettingsService settings, {
     int? maxTokens,
     double? temperature,
+    Duration? timeout,
+    bool backupOnly = false,
   }) async {
     // A caller with a short answer (an action step) passes a small budget.
     final tokens = maxTokens ?? settings.maxTokens;
     final heat = temperature ?? settings.temperature;
-    // Keep Gemini on the newest model the key can use. Cached for 12 hours,
-    // so this is free on almost every call.
-    if (settings.provider == 'gemini') {
-      await GeminiModelService.instance.refreshIfDue();
-    }
-    try {
-      return await _postChatOnce(
-        messages,
-        baseUrl: settings.baseUrl,
-        apiKey: settings.apiKey,
-        model: settings.model,
-        provider: settings.provider,
-        maxTokens: tokens,
-        temperature: heat,
-      );
-    } on AiException catch (primaryError) {
-      // Gemini renamed or retired the model: find the newest one and retry,
-      // instead of failing the user's request.
-      if (settings.provider == 'gemini' &&
-          _looksLikeMissingModel(primaryError)) {
-        final fresh = await GeminiModelService.instance.refreshIfDue(
-          force: true,
-        );
-        if (fresh != null && fresh != settings.model) {
-          try {
-            return await _postChatOnce(
-              messages,
-              baseUrl: settings.baseUrl,
-              apiKey: settings.apiKey,
-              model: settings.model,
-              provider: settings.provider,
-              maxTokens: tokens,
-              temperature: heat,
-            );
-          } on AiException catch (retryError) {
-            if (!settings.hasBackupProvider) rethrow;
-            debugPrint('[AiService] Gemini retry failed: $retryError');
-          }
-        }
-      }
+    final limit = timeout ?? chatTimeout;
 
-      if (!settings.hasBackupProvider) rethrow;
+    if (!backupOnly) {
+      // Keep Gemini on the newest model the key can use. Cached for 12 hours,
+      // so this is free on almost every call.
+      if (settings.provider == 'gemini') {
+        await GeminiModelService.instance.refreshIfDue();
+      }
       try {
         return await _postChatOnce(
           messages,
-          baseUrl: settings.backupBaseUrl,
-          apiKey: settings.backupApiKey,
-          model: settings.backupModel,
-          provider: settings.backupProvider,
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
+          model: settings.model,
+          provider: settings.provider,
           maxTokens: tokens,
           temperature: heat,
+          timeout: limit,
         );
-      } catch (backupError) {
-        throw AiException(
-          '${primaryError.message} The backup provider also failed: '
-          '$backupError',
-          statusCode: primaryError.statusCode,
+      } on AiException catch (primaryError) {
+        lastError = primaryError.message;
+        // Gemini renamed or retired the model: find the newest one and retry,
+        // instead of failing the user's request.
+        if (settings.provider == 'gemini' &&
+            _looksLikeMissingModel(primaryError)) {
+          final fresh = await GeminiModelService.instance.refreshIfDue(
+            force: true,
+          );
+          if (fresh != null && fresh != settings.model) {
+            try {
+              return await _postChatOnce(
+                messages,
+                baseUrl: settings.baseUrl,
+                apiKey: settings.apiKey,
+                model: settings.model,
+                provider: settings.provider,
+                maxTokens: tokens,
+                temperature: heat,
+                timeout: limit,
+              );
+            } on AiException catch (retryError) {
+              lastError = retryError.message;
+              debugPrint('[AiService] Gemini retry failed: $retryError');
+            }
+          }
+        }
+        if (!settings.hasBackupProvider) rethrow;
+        return _viaBackup(
+          settings,
+          messages,
+          primaryError.message,
+          tokens: tokens,
+          heat: heat,
+          timeout: limit,
         );
       }
+    }
+
+    // Backup only: the main provider was just tried and failed.
+    try {
+      return await _postChatOnce(
+        messages,
+        baseUrl: settings.backupBaseUrl,
+        apiKey: settings.backupApiKey,
+        model: settings.backupModel,
+        provider: settings.backupProvider,
+        maxTokens: tokens,
+        temperature: heat,
+        timeout: limit,
+      );
+    } on AiException catch (backupError) {
+      lastError = backupError.message;
+      throw AiException(
+        'The backup provider failed: ${backupError.message}',
+        statusCode: backupError.statusCode,
+      );
+    }
+  }
+
+  /// Answers from the backup provider and records that a switch happened.
+  Future<String> _viaBackup(
+    SettingsService settings,
+    List<Map<String, dynamic>> messages,
+    String primaryMessage, {
+    required int tokens,
+    required double heat,
+    required Duration timeout,
+  }) async {
+    try {
+      final answer = await _postChatOnce(
+        messages,
+        baseUrl: settings.backupBaseUrl,
+        apiKey: settings.backupApiKey,
+        model: settings.backupModel,
+        provider: settings.backupProvider,
+        maxTokens: tokens,
+        temperature: heat,
+        timeout: timeout,
+      );
+      lastFallbackNote = _short(primaryMessage);
+      return answer;
+    } on AiException catch (backupError) {
+      lastError = backupError.message;
+      throw AiException(
+        '$primaryMessage The backup provider also failed: '
+        '${backupError.message}',
+        statusCode: backupError.statusCode,
+      );
     }
   }
 
@@ -1587,7 +1753,8 @@ The user is viewing an article or screen on their device and requested an execut
 
   /// A short, human message for the phone UI.
   static String friendlyError(int? status, String body) {
-    final detail = body.trim().isEmpty ? '' : ' ($body)';
+    final safe = scrubSecrets(body).trim();
+    final detail = safe.isEmpty ? '' : ' ($safe)';
     switch (status) {
       case 400:
         return 'The provider rejected the request$detail';
@@ -1624,6 +1791,7 @@ The user is viewing an article or screen on their device and requested an execut
     required String provider,
     required int maxTokens,
     required double temperature,
+    Duration timeout = const Duration(seconds: 30),
   }) async {
     final local =
         baseUrl.contains('127.0.0.1') ||
@@ -1678,14 +1846,15 @@ The user is viewing an article or screen on their device and requested an execut
       try {
         res = await _client
             .post(uri, headers: headers, body: body)
-            .timeout(const Duration(seconds: 60));
+            .timeout(timeout);
       } on TimeoutException {
         if (attempt < 2) {
           await Future<void>.delayed(Duration(seconds: 1 + attempt));
           continue;
         }
-        throw const AiException(
-          'The provider did not answer in 60 seconds. Check the network.',
+        throw AiException(
+          'The provider did not answer in ${timeout.inSeconds} seconds. '
+          'Check the network.',
         );
       } catch (e) {
         if (attempt < 2) {
@@ -1711,7 +1880,10 @@ The user is viewing an article or screen on their device and requested an execut
 
     if (response.statusCode != 200) {
       final raw = utf8.decode(response.bodyBytes, allowMalformed: true);
-      final snippet = raw.length > 300 ? '${raw.substring(0, 300)}…' : raw;
+      final safeRaw = scrubSecrets(raw);
+      final snippet = safeRaw.length > 300
+          ? '${safeRaw.substring(0, 300)}…'
+          : safeRaw;
       final friendly = friendlyError(response.statusCode, snippet);
       throw AiException(
         friendly.replaceAll(' (…)', ''),

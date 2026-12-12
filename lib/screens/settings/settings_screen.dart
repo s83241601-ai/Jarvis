@@ -1,6 +1,7 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 
+import '../../services/ai_service.dart';
 import '../../services/gemini_model_service.dart';
 import '../../services/personality_service.dart';
 import '../../services/settings_service.dart';
@@ -199,6 +200,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _pipelineBusy = false);
     }
+  }
+
+  /// Runs one real generation request and shows the exact result.
+  /// This proves the AI answers, not only that the key is valid.
+  Future<void> _testConnectionNow() async {
+    setState(() {
+      _pipelineBusy = true;
+      _pipelineStatus = 'Testing one real request...';
+      _pipelineOk = false;
+    });
+    final result = await AiService.instance.testConnection();
+    if (!mounted) return;
+    setState(() {
+      _pipelineBusy = false;
+      _pipelineOk = result.ok;
+      _pipelineStatus = result.detail;
+    });
   }
 
   bool get _backupDirty =>
@@ -553,6 +571,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
               label: Text(
                 _pipelineBusy ? 'Checking...' : 'Save keys and test',
                 style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _pipelineBusy ? null : _testConnectionNow,
+              icon: const Icon(Icons.monitor_heart_outlined, size: 16),
+              label: const Text(
+                'Test connection now',
+                style: TextStyle(fontSize: 12),
               ),
             ),
           ),

@@ -3649,19 +3649,19 @@ Mastering the boundless road.
 
     var reply = buffer.toString().trim();
     if (reply.isEmpty) {
-      _phase = JarvisPhase.thinking;
-      _statusMessage = 'NEURAL CORE BUSY // ASKING ANOTHER AI';
-      notifyListeners();
-      try {
-        reply = await _ai.chat(message: command, history: _dialogHistory);
-      } catch (e) {
-        try {
-          reply = await AiToolkitService.instance.askHelp(command);
-        } catch (_) {
-          reply =
-              'My link to the AI core failed, sir. Check the network and the '
-              'API key, then ask me again.';
-        }
+      // The stream already retried once and tried the backup provider. A
+      // second full request here would only add delay, so report the reason.
+      final reason = _ai.lastError ?? 'The AI core did not answer.';
+      debugPrint('[JarvisService] Chat failed: $reason');
+      reply = 'I could not reach the AI core, sir. $reason';
+      _statusMessage = 'NEURAL LINK FAILED';
+    } else {
+      final note = _ai.lastFallbackNote;
+      if (note != null && note.isNotEmpty) {
+        // No silent switch: say that the main AI failed.
+        reply = '$reply The main AI failed, sir, so a backup answered. '
+            'Reason: $note';
+        _statusMessage = 'BACKUP BRAIN // MAIN AI FAILED';
       }
     }
     if (reply.isEmpty) {
@@ -3676,7 +3676,10 @@ Mastering the boundless road.
 
     _lastJarvisSpeech = reply;
     _phase = JarvisPhase.speaking;
-    _statusMessage = 'VOCAL RESPONSE COMPLETE';
+    if (!_statusMessage.startsWith('BACKUP BRAIN') &&
+        _statusMessage != 'NEURAL LINK FAILED') {
+      _statusMessage = 'VOCAL RESPONSE COMPLETE';
+    }
     notifyListeners();
     await _voice.speak(reply);
     unawaited(

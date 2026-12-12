@@ -25,6 +25,10 @@ class VoiceService {
   bool _listening = false;
   Completer<void>? _speakCompleter;
 
+  // The last line spoken, so the same reply is never said twice in a row.
+  String _lastSpoken = '';
+  DateTime _lastSpokenAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   final ValueNotifier<bool> isSpeaking = ValueNotifier<bool>(false);
   final ValueNotifier<double> soundLevel = ValueNotifier<double>(0.0);
   final ValueNotifier<bool> listeningNotifier = ValueNotifier<bool>(false);
@@ -95,62 +99,91 @@ class VoiceService {
     return _speechReady;
   }
 
+  /// Picks one male voice in the chosen language and sets it.
+  ///
+  /// The phone engines name voices in different ways, so a voice scores on
+  /// known male markers (Google `gbd`/`gbb`/`iom`) and on the word "male".
+  /// When no male voice is listed, the low pitch keeps the result male.
+  Future<void> _selectMaleVoice(String language) async {
+    try {
+      final voices = await _tts.getVoices;
+      if (voices is! List || voices.isEmpty) return;
+      final want = language.toLowerCase().replaceAll('_', '-');
+      final wantLang = want.split('-').first;
+      Map? best;
+      var bestScore = 0;
+      for (final v in voices) {
+        if (v is! Map) continue;
+        final name = (v['name'] ?? '').toString().toLowerCase();
+        final locale = (v['locale'] ?? '')
+            .toString()
+            .toLowerCase()
+            .replaceAll('_', '-');
+        final lang = locale.split('-').first;
+        if (lang != wantLang) continue;
+        var score = locale == want ? 40 : 20;
+        if (name.contains('male') && !name.contains('female')) score += 50;
+        if (name.contains('gbd') ||
+            name.contains('gbb') ||
+            name.contains('iom') ||
+            name.contains('en-gb-x-gb')) {
+          score += 30;
+        }
+        if (name.contains('female')) score -= 40;
+        if (score > bestScore) {
+          bestScore = score;
+          best = v;
+        }
+      }
+      if (best != null && bestScore >= 20) {
+        await _tts.setVoice({
+          'name': best['name'].toString(),
+          'locale': best['locale'].toString(),
+        });
+      }
+    } catch (_) {}
+  }
+
   Future<void> initTts({String? voiceProfile}) async {
     final profile = voiceProfile ?? SettingsService.instance.jarvisVoice;
     try {
+      var language = 'en-GB';
       switch (profile) {
         case 'friday':
-          await _tts.setLanguage('en-IE');
+          language = 'en-IE';
+          await _tts.setLanguage(language);
           await _tts.setPitch(1.05);
           await _tts.setSpeechRate(0.52);
           break;
         case 'stark':
-          await _tts.setLanguage('en-US');
+          language = 'en-US';
+          await _tts.setLanguage(language);
           await _tts.setPitch(0.95);
           await _tts.setSpeechRate(0.55);
           break;
         case 'kip':
-          await _tts.setLanguage('en-GB');
+          language = 'en-GB';
+          await _tts.setLanguage(language);
           await _tts.setPitch(0.78);
           await _tts.setSpeechRate(0.48);
           break;
         case 'cortana':
-          await _tts.setLanguage('en-US');
+          language = 'en-US';
+          await _tts.setLanguage(language);
           await _tts.setPitch(1.10);
           await _tts.setSpeechRate(0.52);
           break;
         case 'paul':
         default:
-          await _tts.setLanguage('en-GB');
+          language = 'en-GB';
+          await _tts.setLanguage(language);
           await _tts.setPitch(0.86);
           await _tts.setSpeechRate(0.48);
-
-          try {
-            final dynamic voices = await _tts.getVoices;
-            if (voices is List && voices.isNotEmpty) {
-              for (final v in voices) {
-                if (v is Map) {
-                  final name = (v['name'] ?? '').toString().toLowerCase();
-                  final locale = (v['locale'] ?? '').toString().toLowerCase();
-                  if (locale.contains('en-gb') || locale.contains('en_gb')) {
-                    if (name.contains('gbd') ||
-                        name.contains('gbb') ||
-                        name.contains('male') ||
-                        name.contains('-r-') ||
-                        name.contains('language') && name.contains('b')) {
-                      await _tts.setVoice({
-                        'name': v['name'].toString(),
-                        'locale': v['locale'].toString(),
-                      });
-                      break;
-                    }
-                  }
-                }
-              }
-            }
-          } catch (_) {}
           break;
       }
+
+      // One male voice for the whole app, whatever the profile.
+      await _selectMaleVoice(language);
 
       await _tts.awaitSpeakCompletion(true);
 
@@ -262,6 +295,16 @@ class VoiceService {
   Future<void> speak(String text) async {
     final clean = sanitizeForSpeech(text);
     if (clean.isEmpty) return;
+
+    // Never speak the same line twice in a row. A repeated reply comes from a
+    // second code path, not from the user.
+    final now = DateTime.now();
+    if (clean == _lastSpoken &&
+        now.difference(_lastSpokenAt) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastSpoken = clean;
+    _lastSpokenAt = now;
 
     // Temporarily pause microphone while speaking to eliminate echo and feedback
     final wasListening = _listening;
